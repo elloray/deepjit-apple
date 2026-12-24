@@ -27,6 +27,8 @@ python apple/examples/coreai/basic.py
 DEEPJIT_COREAI_TEST_DEVICE=1 python -m pytest -q apple/tests/coreai tests/test_executor.py
 ```
 
+Each device workload test has a private SDK home and DeepJIT cache. It builds the graph in one process and requires a disk hit in another process using the same directories. Both calls must pass the numerical checks without recovery. This isolates unrelated variants. Use the benchmark without `--fresh-workers` to investigate shared SDK cache behavior across variants.
+
 The two smoke commands check the standalone SDK. `basic.py` goes through the extension. The build script uses the selected Python's pybind11, clang++ and the macOS 27 SDK's Swift compiler. Rebuild the extension after updating, as it now includes a small Swift cache bridge. No Torch, model download, CUDA toolkit, CANN, Metal toolchain or AOT build is required. Set `USE_OS_COREAI=1` before importing Core AI and leave `USE_LOCAL_COREAI` unset. The packaged runtime does not support device preferences in the tested release. Python version, system framework and SDK can all change the result.
 
 For the long-context controls, see [M4 load investigation and 2048/4096 measurements](LONG_CONTEXT.zh.md).

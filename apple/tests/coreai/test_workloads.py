@@ -6,6 +6,7 @@ import sys
 
 import pytest
 
+from examples.coreai.benchmark import home_env
 from examples.coreai.power import exclusive
 
 pytestmark = pytest.mark.skipif(os.getenv("DEEPJIT_COREAI_TEST_DEVICE") != "1",
@@ -25,11 +26,16 @@ def device_lock():
     ("full", "gpu"), ("explicit", "gpu"), ("slice", "gpu"), ("gated", "ane"),
 ])
 def test_transformer(tmp_path, kind, device):
-    p = subprocess.run([sys.executable, "-m", "examples.coreai.validate", "32", kind, device, "907"],
-                       capture_output=True, timeout=150, text=True,
-                       env={**os.environ, "COREAI_JIT_CACHE_DIR": str(tmp_path)})
-    assert p.returncode == 0, (p.returncode, p.stderr)
-    result = json.loads(p.stdout)
-    assert result["max_error"] < .005
-    if kind in {"full", "explicit", "slice", "gated", "fixed", "split_channels", "split_heads"}:
-        assert len(result["errors"]) == 21
+    # Isolate unrelated variants in both caches. Reopen the same asset and
+    # specialization in a second process without a retry or device fallback.
+    env = home_env(tmp_path / "home")
+    env["COREAI_JIT_CACHE_DIR"] = str(tmp_path / "jit")
+    for origin in ("build", "disk"):
+        p = subprocess.run([sys.executable, "-m", "examples.coreai.validate", "32", kind, device, "907"],
+                           capture_output=True, timeout=150, text=True, env=env)
+        assert p.returncode == 0, (origin, p.returncode, p.stderr)
+        result = json.loads(p.stdout)
+        assert result["cache"] == origin and not result["recovered"]
+        assert result["max_error"] < .005
+        if kind in {"full", "explicit", "slice", "gated", "fixed", "split_channels", "split_heads"}:
+            assert len(result["errors"]) == 21
