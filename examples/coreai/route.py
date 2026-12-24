@@ -31,7 +31,7 @@ async def run(args):
     else:
         import numpy as np
         prompt, tokens = vectors(n, 1234)
-        session = Decoder(jit, kernel, n, choice.variant).session()
+        session = Decoder(jit, kernel, n, choice.variant, host_steps=args.ablate).session()
         y = await session.request(prompt, tokens[:steps])
         ref = forward(np.concatenate([prompt, *tokens[:steps]], axis=3), causal=True)[..., -1:]
     print(json.dumps(dict(**vars(choice), phase=phase, cache=origin, relative_l2=error(y, ref))))

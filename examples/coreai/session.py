@@ -31,10 +31,11 @@ def controls(n, kind):
 
 
 class Decoder:
-    def __init__(self, jit, kernel, n, kind):
+    def __init__(self, jit, kernel, n, kind, *, host_steps=False):
         if kind == "slice" and kernel.device != "gpu":
             raise ValueError("dynamic native slice_update only tested with GPU preference")
         self.jit, self.kernel, self.n, self.kind = jit, kernel, n, kind
+        self.host_steps = host_steps
         self.controls = controls(n, kind) if kind != "full" else None
 
     def session(self):
@@ -100,6 +101,8 @@ class Session:
                 y = y.numpy()[..., p:p+1].copy()
             else:
                 y = await self._call("decode", dict(x=token, **self.model.controls[i]))
+                if self.model.host_steps:
+                    y = y.numpy().copy()
             self.position = i + 1
             return y
 

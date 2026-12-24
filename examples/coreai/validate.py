@@ -37,7 +37,7 @@ async def prepare(n, kind, device, timing=None):
             await jit.launch(kernel, {"x": binding.value}, entry=entry_name(n, kind))
             timing.update(binding_ms=(bound-t)*1000, first_ms=(time.perf_counter()-bound)*1000)
         else:
-            decoder = Decoder(jit, kernel, n, kind)
+            decoder = Decoder(jit, kernel, n, kind, host_steps=True)
             prompt, tokens = vectors(n, 172)
             session = decoder.session()
             t = time.perf_counter()
@@ -49,7 +49,7 @@ async def prepare(n, kind, device, timing=None):
         async def run(x):
             return (await jit.launch(kernel, {"x": x}, entry=entry_name(n, kind)))["y"]
         return run, origin
-    return Decoder(jit, kernel, n, kind), origin
+    return Decoder(jit, kernel, n, kind, host_steps=timing is not None), origin
 
 
 def vectors(n, seed):
