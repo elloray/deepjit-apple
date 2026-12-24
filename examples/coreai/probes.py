@@ -92,11 +92,16 @@ async def probe(case):
         k, _ = await j.compile(layer(513, kind), options={"variant": kind})
         x = inputs(513, 907)
         out, info = await inspect_entry(k, {"x": x})
-        return dict(**info, relative_l2=error(out["y"], forward(x)))
+        try:
+            info["relative_l2"] = error(out["y"], forward(x))
+        except ValueError as exc:
+            # Keep profiler evidence even for numerically disqualified paths.
+            info["validation_error"] = str(exc)
+        return info
     if case.startswith("mask"):
         _, size, separate, causal = case.split("-")
         return await masked(int(size), bool(int(separate)), bool(int(causal)))
-    j = Runtime(device="ane")
+    j = Runtime(device=case.split("-")[1] if case.startswith("profile-") else "ane")
     if case == "windows":
         dims = (2, 14, 21, 33)
         x = np.random.default_rng(9).integers(-100, 100, size=dims).astype(np.float16)
@@ -123,9 +128,6 @@ async def probe(case):
         backing = np.arange(n*64, dtype=np.int16).reshape(1,32,1,2*n) % 512
         x = backing.astype(np.float16)[..., ::-2]
         if case.startswith("profile"):
-            if case != "profile-ane":
-                j = Runtime(device=case.split("-")[1])
-                k, _ = await j.compile(g)
             out, info = await inspect_entry(k, {"x": x})
             np.testing.assert_array_equal(out["y"].numpy(), x+x)
             return info
@@ -137,7 +139,11 @@ async def probe(case):
         rows.append(dict(input=vars(layout.Layout.inspect(x)), bound=vars(layout.Layout.inspect(b.value)),
                          output=vars(layout.Layout.inspect(out["y"])), method=b.method, packed=b.packed,
                          binding_ms=duration))
-    return dict(exact=len(rows) == len(sizes), rows=rows, errors=j.entry_errors(k))
+    from coreai import authoring as ai
+    asset = ai.AIModelAsset.load(Path(k.path) / "model.aimodel")
+    summary = asset.summary(include_statistics=True)
+    return dict(exact=len(rows) == len(sizes), rows=rows, errors=j.entry_errors(k),
+                operations=summary.operation_distribution if summary else None)
 
 
 def run(path, cases):
