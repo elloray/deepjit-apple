@@ -1,6 +1,6 @@
 # Implementation evidence
 
-Baseline `ca6c35fdbf9d925980261c4b4361373931d92d1d` on clean `main`. The initial Apple clang 21 header-only probe failed on `elfutils/libdwfl.h`. After the platform guard the probe and the original executor regression passed. The root CMake project is for CUDA IDE indexing. The opt-in [build](build.sh) leaves it alone.
+Baseline `ca6c35fdbf9d925980261c4b4361373931d92d1d` on clean `main`. The initial Apple clang 21 header-only probe failed on `elfutils/libdwfl.h`. The opt-in [build](build.sh) searches `apple/include` first so the shared Runtime sees the [Darwin exception implementation](../../include/deep_jit/utils/exception.hpp). The [runtime regression](../../tests/coreai/test_runtime.py) checks that a failed C++ Config assertion reaches Python with its source location and native trace. The upstream header and root CMake project remain unchanged.
 
 ## Sources checked on 2026-12-24
 

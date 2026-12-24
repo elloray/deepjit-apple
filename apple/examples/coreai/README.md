@@ -82,7 +82,9 @@ Recovery is off by default. Choose at most one method per Runtime. To allow targ
 
 With targeted eviction enabled, if the OS opens a verified asset but fails to resolve an ANE function with `Foundation._GenericObjCError`, DeepJIT holds the entry lock, invalidates just that source's preferred-ANE specialization through [AIModelCache](../../csrc/coreai_cache.swift), and opens the same graph with the same options once more. A successful repair emits a diagnostic and sets `kernel.recovered`. This is independent of the graph cache origin. The immutable DeepJIT entry and other device specializations stay intact. Other errors propagate. Launches are never retried, as a call may have mutated state.
 
-For an embedding example see [apple/csrc/coreai.cpp](../../csrc/coreai.cpp). The only shared platform change is the Darwin `dladdr` fallback for backtraces in [exception.hpp](../../../include/deep_jit/utils/exception.hpp). CUDA and Ascend retain their original DWFL path. The Core AI backend requires a live Python host, the package on the import path and GIL support.
+For an embedding example see [apple/csrc/coreai.cpp](../../csrc/coreai.cpp). The Core AI backend requires a live Python host, the package on the import path and GIL support.
+
+On macOS, compile every C++ translation unit in the extension with `-Iapple/include -Iinclude` in that order. [build.sh](build.sh) already does this. The [Darwin exception header](../../include/deep_jit/utils/exception.hpp) uses `backtrace` and `dladdr` for Mach-O images. Assertion and panic messages include the throw site. Stack frames show image offsets and available symbols, with `??:0` for unavailable source lines. The shared [upstream header](../../../include/deep_jit/utils/exception.hpp) and the CUDA and Ascend build paths retain their Linux DWFL support.
 
 ## Calibration and independent evaluation
 
