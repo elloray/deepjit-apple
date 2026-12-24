@@ -37,8 +37,8 @@ def environment():
 
 
 def candidates(task):
-    from .graphs import ENCODERS, DECODERS
-    kinds = ENCODERS if task == "encoder" else DECODERS
+    from .graphs import ENCODERS, DECODERS, CHUNKED
+    kinds = [k for k in ENCODERS if k not in CHUNKED] if task == "encoder" else DECODERS
     return [d + "/" + k for k in kinds for d in ("gpu", "ane") if k != "slice" or d == "gpu"]
 
 

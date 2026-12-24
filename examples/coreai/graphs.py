@@ -6,11 +6,14 @@ from typing import Annotated
 from coreai import authoring as ai
 import numpy as np
 
-from deep_jit.coreai import Graph
+from deep_jit.coreai import Graph, attention
 from . import reference, state_compat
 
 
 ENCODERS = ("original", "heads", "fused", "dynamic")
+CHUNKED = {f"{prefix}{size}": (size, separate)
+           for prefix, separate in (("q", False), ("hq", True)) for size in (128, 256, 512)}
+ENCODERS += tuple(CHUNKED)
 DECODERS = ("full", "explicit", "gated", "slice")
 F16 = np.float16
 
@@ -87,6 +90,10 @@ def build(spec, w, flags):
             @ai.graph
             def main(x: tensor(shape(n))) -> tensor(shape(n), "y"):
                 q, k, v = project(x, w, kind == "fused")
+                if kind in CHUNKED:
+                    size, separate = CHUNKED[kind]
+                    plan = attention.AttentionPlan(1, 12, 64, n, n, size, separate)
+                    return finish(x, plan.build(q, k, v), w)
                 return finish(x, attend(q, k, v, n, kind in ("heads", "fused")), w)
         elif kind == "full":
             @ai.graph
@@ -153,6 +160,8 @@ def graph(n, kind):
     entries = {"main": {}} if kind in ENCODERS else {"prefill": state, "decode": state}
     deps = {f.name: hashlib.sha256(f.read_bytes()).hexdigest()
             for f in (Path(__file__), Path(state_compat.__file__))}
+    if kind in CHUNKED:
+        deps["attention"] = hashlib.sha256(Path(attention.__file__).read_bytes()).hexdigest()
     return Graph("pre-norm-v1", build, deps,
                  {"x": dict(shape=shape(n), layout="BCHW", dtype="float16")},
                  entries, reference.weights())
