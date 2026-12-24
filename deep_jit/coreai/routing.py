@@ -159,21 +159,27 @@ class Router:
                     reason = "uncalibrated power, latency fallback; " + reason
                 first = entry["candidate"]
                 ranked = entry.get("measured", {})
-                if not isinstance(ranked, dict) or first not in ranked:
+                if not isinstance(ranked, dict):
                     break
-                others = [c for c in allowed if c != first and c in ranked and
-                          isinstance(ranked[c], dict) and
-                          isinstance(ranked[c].get("median"), (float, int)) and
-                          0 < ranked[c]["median"] < math.inf]
+                qualified = [c for c in allowed if isinstance(ranked.get(c), dict) and
+                             type(ranked[c].get("median")) in (float, int) and
+                             0 < ranked[c]["median"] < math.inf]
+                if first not in qualified:
+                    break
+                others = [c for c in qualified if c != first]
                 others.sort(key=lambda c: ranked[c]["median"])
                 return [Choice(c, reason if c == first else "qualified alternative", objective == goal)
                         for c in [first, *others]]
         return [Choice(allowed[0], "uncalibrated baseline; run calibration", False)]
 
-    async def compile(self, factory, *, goal="latency", device="auto", required=(), **runtime_options):
+    async def compile(self, factory, *, goal="latency", device="auto", required=(),
+                      eligible=None, **runtime_options):
         """Try qualified alternatives before state creation. Never replay a launch."""
         errors = []
         for choice in self._choices(goal, device):
+            if eligible is not None and choice.candidate not in eligible:
+                errors.append(f"{choice.candidate}: independent validation unavailable or failed")
+                continue
             key = (choice.device, canonical(runtime_options))
             graph, options = factory(choice.variant)
             try:

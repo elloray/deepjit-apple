@@ -124,3 +124,28 @@ def test_stable_and_qualified_fallback(tmp_path, monkeypatch):
     assert attempts == ["a", "b"]
     with pytest.raises(RuntimeError, match="no loadable"):
         asyncio.run(r.compile(lambda s: (s, {}), device="ane", required=("missing",)))
+
+
+def test_veto_does_not_change_device_or_replay(tmp_path, monkeypatch):
+    import asyncio
+    from deep_jit.coreai import routing
+
+    names = ["ane/main", "ane/extra", "cpu/base"]
+    r = Router(tmp_path, {}, names)
+    r.fit(sum([rows_for(n, ms, 1) for n, ms in zip(names, (1, 2, 3))], []), "encode")
+    attempts = []
+
+    class Fake:
+        def __init__(self, device):
+            assert device == "ane"
+
+        async def compile(self, graph, options):
+            attempts.append(graph)
+            return graph, "memory"
+
+    monkeypatch.setattr(routing, "Runtime", Fake)
+    choice, *_ = asyncio.run(r.compile(lambda s: (s, {}), device="ane", eligible={"ane/extra"}))
+    assert choice.candidate == "ane/extra" and "validation" in choice.reason
+    with pytest.raises(RuntimeError, match="no loadable"):
+        asyncio.run(r.compile(lambda s: (s, {}), device="ane", eligible={"cpu/base"}))
+    assert attempts == ["extra"]

@@ -4,7 +4,7 @@ import asyncio
 import json
 from pathlib import Path
 
-from deep_jit.coreai.routing import Router, GOALS, DEVICES
+from deep_jit.coreai.routing import Router, GOALS, DEVICES, valid
 from .benchmark import candidates, context, environment
 from .graphs import graph, entry_name
 from .reference import error, forward, inputs
@@ -12,18 +12,35 @@ from .session import Decoder
 from .validate import vectors
 
 
+def verified(out, ctx, phase):
+    """Use evaluation only as a veto, never re-rank by its measurements."""
+    path = out / f"evaluate-{ctx['task']}-{ctx['length']}.json"
+    if not path.exists():
+        return None
+    data = json.loads(path.read_text())
+    if data["context"] != ctx or not data["complete"] or data["seed"] == 71:
+        raise RuntimeError("evaluation incomplete or stale, use matching results")
+    failed = {x["candidate"] for x in data["failures"]}
+    return {name for name, errors in data["errors"].items()
+            if name not in failed and errors and all(0 <= x < .005 for x in errors)
+            and valid([row for row in data["rows"] if row["candidate"] == name], phase)}
+
+
 async def run(args):
     n = args.length
     steps = args.steps if args.task == "decoder" else 0
     phase = f"request{steps}" if steps else "encode"
-    key = dict(**context(environment(), args.task, n, args.ablate), phase=phase, steps=steps)
+    ctx = context(environment(), args.task, n, args.ablate)
+    key = dict(**ctx, phase=phase, steps=steps)
     router = Router(args.out / "plans", key, candidates(args.task, args.ablate))
 
     def factory(kind):
         return graph(n, kind), {"variant": kind}
 
-    choice, jit, kernel, origin = await router.compile(factory, goal=args.goal, device=args.device,
-                                                       required=lambda c: ("prefill", "decode") if steps else (entry_name(n, c.variant),))
+    eligible = verified(args.out, ctx, phase) if args.ablate and router.path.exists() else None
+    choice, jit, kernel, origin = await router.compile(
+        factory, goal=args.goal, device=args.device, eligible=eligible,
+        required=lambda c: ("prefill", "decode") if steps else (entry_name(n, c.variant),))
     if not steps:
         x = inputs(n, 1234)
         y = (await jit.launch(kernel, {"x": x}, entry=entry_name(n, choice.variant)))["y"]
