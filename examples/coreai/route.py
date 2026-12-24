@@ -4,7 +4,7 @@ import asyncio
 import json
 from pathlib import Path
 
-from deep_jit.coreai.routing import Router, GOALS
+from deep_jit.coreai.routing import Router, GOALS, DEVICES
 from .benchmark import candidates, context, environment
 from .graphs import graph
 from .reference import error, forward, inputs
@@ -41,7 +41,9 @@ if __name__ == "__main__":
     parser.add_argument("task", choices=("encoder", "decoder"))
     parser.add_argument("length", type=int)
     parser.add_argument("--steps", type=int, default=16, choices=range(1, 17))
-    parser.add_argument("--device", default="auto", choices=("auto", "gpu", "ane"))
+    parser.add_argument("--device", default="auto", choices=DEVICES)
     parser.add_argument("--goal", default="latency", choices=GOALS)
     parser.add_argument("--out", type=Path, default=Path("build/coreai/results"))
-    asyncio.run(run(parser.parse_args()))
+    from .power import exclusive
+    with exclusive():
+        asyncio.run(run(parser.parse_args()))

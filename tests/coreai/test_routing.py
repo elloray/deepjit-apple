@@ -92,3 +92,35 @@ def test_incomplete_measurements(tmp_path):
     assert r.choose("latency").candidate == "gpu/a"
     with pytest.raises(RuntimeError):
         r.choose(device="ane")
+
+
+def test_stable_and_qualified_fallback(tmp_path, monkeypatch):
+    import asyncio
+    from deep_jit.coreai import routing
+
+    names = ["gpu/base", "ane/a", "ane/b", "cpu/base", "default/base"]
+    r = Router(tmp_path, {}, names)
+    r.fit(sum([rows_for(n, ms, 1) for n, ms in zip(names, (4, 1.01, 1, 5, 3))], []), "encode")
+    assert r.choose().candidate == "ane/a"
+    assert r.choose(device="default").candidate == "default/base"
+    assert r.choose(device="cpu").candidate == "cpu/base"
+    attempts = []
+
+    class Fake:
+        def __init__(self, device):
+            assert device == "ane"
+
+        async def compile(self, graph, options):
+            attempts.append(graph)
+            return graph, "memory"
+
+        def require(self, kernel, *entries):
+            if kernel == "a" or "missing" in entries:
+                raise RuntimeError("isolated load failure")
+
+    monkeypatch.setattr(routing, "Runtime", Fake)
+    choice, *_ = asyncio.run(r.compile(lambda s: (s, {}), device="ane", required=("main",)))
+    assert choice.candidate == "ane/b" and "fallback" in choice.reason
+    assert attempts == ["a", "b"]
+    with pytest.raises(RuntimeError, match="no loadable"):
+        asyncio.run(r.compile(lambda s: (s, {}), device="ane", required=("missing",)))

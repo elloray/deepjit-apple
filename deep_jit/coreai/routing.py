@@ -11,6 +11,7 @@ import tempfile
 from . import Runtime, canonical
 
 
+DEVICES = ("auto", "gpu", "ane", "default", "cpu")
 GOALS = ("latency", "energy", "balanced")
 
 
@@ -62,6 +63,13 @@ def winner(table, baseline):
         delta = (base["median"] - new["median"]) / base["median"]
         if delta < .03 or new["high"] >= base["low"]:
             return baseline, f"retain baseline: {best} gain {delta:.2%}, close or overlapping ranges"
+    # Ordered variants are increasingly speculative. Avoid swapping between
+    # near-equal optimizations on calibration noise, even far from the baseline.
+    for name, previous in table.items():
+        if name == best:
+            break
+        if previous["median"] * .97 < table[best]["median"]:
+            return name, f"stable order: {best} within 3% of {name}"
     return best, "minimum median cost"
 
 
@@ -84,9 +92,11 @@ class Router:
     """Candidate IDs are 'preference/variant'. First candidate is the safe baseline."""
     def __init__(self, directory, context, candidates):
         self.candidates = tuple(candidates)
-        if not self.candidates or any(not c.startswith(("ane/", "gpu/")) or not c[4:] for c in self.candidates):
-            raise ValueError("use ane/name or gpu/name")
-        self.key = canonical(dict(version=1, context=context, candidates=self.candidates))
+        if (not self.candidates or len(set(self.candidates)) != len(self.candidates) or
+                any(c.partition("/")[0] not in DEVICES[1:] or not c.partition("/")[2]
+                    for c in self.candidates)):
+            raise ValueError("use unique default, cpu, ane or gpu preferences with /name")
+        self.key = canonical(dict(version=2, context=context, candidates=self.candidates))
         self.path = Path(directory) / (hashlib.sha256(self.key.encode()).hexdigest() + ".json")
         self._runtimes = {}
 
@@ -102,7 +112,7 @@ class Router:
             if not scores(samples, phase, "latency") or (steps and not scores(samples, phase, "latency", steps)):
                 failed.add(candidate)
         plans = {}
-        for device in ("auto", "gpu", "ane"):
+        for device in DEVICES:
             allowed = [c for c in self.candidates if c not in failed and
                        (device == "auto" or c.startswith(device + "/"))]
             for goal in GOALS:
@@ -123,7 +133,10 @@ class Router:
         return plans
 
     def choose(self, goal="latency", device="auto"):
-        if goal not in GOALS or device not in ("ane", "gpu", "auto"):
+        return self._choices(goal, device)[0]
+
+    def _choices(self, goal, device):
+        if goal not in GOALS or device not in DEVICES:
             raise ValueError("invalid device or goal")
         try:
             data = json.loads(self.path.read_text())
@@ -144,16 +157,36 @@ class Router:
                 reason = "plan: " + entry["reason"]
                 if objective != goal:
                     reason = "uncalibrated power, latency fallback; " + reason
-                return Choice(entry["candidate"], reason, objective == goal)
-        return Choice(allowed[0], "uncalibrated baseline; run calibration", False)
+                first = entry["candidate"]
+                ranked = entry.get("measured", {})
+                if not isinstance(ranked, dict) or first not in ranked:
+                    break
+                others = [c for c in allowed if c != first and c in ranked and
+                          isinstance(ranked[c], dict) and
+                          isinstance(ranked[c].get("median"), (float, int)) and
+                          0 < ranked[c]["median"] < math.inf]
+                others.sort(key=lambda c: ranked[c]["median"])
+                return [Choice(c, reason if c == first else "qualified alternative", objective == goal)
+                        for c in [first, *others]]
+        return [Choice(allowed[0], "uncalibrated baseline; run calibration", False)]
 
-    async def compile(self, factory, *, goal="latency", device="auto", **runtime_options):
-        """Select once per request. Factory receives a variant and returns (Graph, options)."""
-        choice = self.choose(goal, device)
-        key = (choice.device, canonical(runtime_options))
-        if key not in self._runtimes:
-            self._runtimes[key] = Runtime(device=choice.device, **runtime_options)
-        jit = self._runtimes[key]
-        graph, options = factory(choice.variant)
-        kernel, origin = await jit.compile(graph, options=options)
-        return choice, jit, kernel, origin
+    async def compile(self, factory, *, goal="latency", device="auto", required=(), **runtime_options):
+        """Try qualified alternatives before state creation. Never replay a launch."""
+        errors = []
+        for choice in self._choices(goal, device):
+            key = (choice.device, canonical(runtime_options))
+            graph, options = factory(choice.variant)
+            try:
+                if key not in self._runtimes:
+                    self._runtimes[key] = Runtime(device=choice.device, **runtime_options)
+                jit = self._runtimes[key]
+                kernel, origin = await jit.compile(graph, options=options)
+                if kernel is not None and required:
+                    jit.require(kernel, *required)
+            except RuntimeError as err:
+                errors.append(f"{choice.candidate}: {err}")
+                continue
+            if errors:
+                choice = Choice(choice.candidate, "fallback after " + " | ".join(errors), choice.calibrated)
+            return choice, jit, kernel, origin
+        raise RuntimeError("no loadable candidate: " + " | ".join(errors))

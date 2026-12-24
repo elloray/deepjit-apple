@@ -13,7 +13,7 @@ import sys
 import time
 
 from deep_jit.coreai import canonical
-from deep_jit.coreai.routing import Router, GOALS
+from deep_jit.coreai.routing import Router, GOALS, DEVICES
 from .power import exclusive, integrate, monitor, read_log
 
 
@@ -39,7 +39,8 @@ def environment():
 def candidates(task):
     from .graphs import ENCODERS, DECODERS, CHUNKED
     kinds = [k for k in ENCODERS if k not in CHUNKED] if task == "encoder" else DECODERS
-    return [d + "/" + k for k in kinds for d in ("gpu", "ane") if k != "slice" or d == "gpu"]
+    legacy = [d + "/" + k for k in kinds for d in ("gpu", "ane") if k != "slice" or d == "gpu"]
+    return legacy + [d + "/" + kinds[0] for d in ("default", "cpu")]
 
 
 def context(env, task, n):
@@ -92,7 +93,7 @@ def group(args, task, n, mode):
             if not router.path.exists():
                 raise RuntimeError(f"no current calibration for {task} {n}, run calibrate")
             for goal in GOALS:
-                for device in ("auto", "gpu", "ane"):
+                for device in DEVICES:
                     try:
                         choice = router.choose(goal, device)
                     except RuntimeError as err:
