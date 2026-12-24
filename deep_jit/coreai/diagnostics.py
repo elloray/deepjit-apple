@@ -19,9 +19,15 @@ async def inspect_entry(kernel, inputs, entry="main"):
                 compute=summary.compute_types if summary else None)
     events = Counter()
     samples = []
+    payloads = {}
 
     def record(event):
         events[str(event.event_id)] += 1
+        if event.event_id not in payloads and len(payloads) < 32:
+            # One bounded sample per event, only in explicitly requested diagnostics.
+            encoded = event.encoded_data
+            if encoded:
+                payloads[str(event.event_id)] = encoded[:1024].decode(errors="replace")
         if len(samples) < 32:
             samples.append(dict(event=str(event.event_id), phase=event.phase, time=event.timestamp,
                                 metadata=dict(event.metadata)))
@@ -36,6 +42,6 @@ async def inspect_entry(kernel, inputs, entry="main"):
     bound = {k: rt.NDArray(np.ascontiguousarray(v)) if isinstance(v, np.ndarray) else v
              for k, v in inputs.items()}
     result = await traced(bound)
-    data.update(events=dict(events), samples=samples,
+    data.update(events=dict(events), samples=samples, payloads=payloads,
                 layouts={k: vars(Layout.inspect(x)) for k, x in bound.items()})
     return result, data

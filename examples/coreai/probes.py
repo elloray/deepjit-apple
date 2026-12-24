@@ -81,6 +81,18 @@ async def masked(size, separate, causal):
 async def probe(case):
     import numpy as np
     from deep_jit.coreai.diagnostics import inspect_entry
+    if case == "cross":
+        from .cross import check
+        return await check()
+    if case.startswith("layer-"):
+        from .graphs import graph as layer
+        from .reference import error, forward, inputs
+        _, device, kind = case.split("-")
+        j = Runtime(device=device)
+        k, _ = await j.compile(layer(513, kind), options={"variant": kind})
+        x = inputs(513, 907)
+        out, info = await inspect_entry(k, {"x": x})
+        return dict(**info, relative_l2=error(out["y"], forward(x)))
     if case.startswith("mask"):
         _, size, separate, causal = case.split("-")
         return await masked(int(size), bool(int(separate)), bool(int(causal)))
@@ -154,4 +166,6 @@ if __name__ == "__main__":
                   for head in range(2) for causal in range(2)]
         run(Path(sys.argv[1]), sys.argv[2:] or
             ["shapes", "windows", "descriptor", "io_surface", "metal", "constraint", *matrix,
-             "profile-default", "profile-ane", "profile-gpu", "profile-cpu"])
+             "profile-default", "profile-ane", "profile-gpu", "profile-cpu",
+             "cross", "layer-default-original", "layer-cpu-original", "layer-gpu-original",
+             "layer-ane-original", "layer-ane-heads", "layer-ane-hq256"])
