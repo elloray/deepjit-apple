@@ -52,6 +52,7 @@ for flag in "$@"; do
         python -m examples.coreai.probes "$out/probes.json"
         python -m examples.coreai.boundaries --out "$out"
         python -m examples.coreai.boundaries --out "$out" --backings
+        python -m examples.coreai.audit "$out"
         break
     fi
 done
