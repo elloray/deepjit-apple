@@ -59,6 +59,54 @@ def events(pid):
         return str(exc)
 
 
+def attempt(path, out, i, label, home, device, reverse=False):
+    if min(shutil.disk_usage(x).free for x in (out, "/")) < 2*1024**3:
+        raise RuntimeError("low disk space")
+    env = dict(os.environ, HOME=str(home), CFFIXED_USER_HOME=str(home),
+               XDG_CACHE_HOME=str(home / ".cache"))
+    cmd = [sys.executable, "-m", "examples.coreai.load_probe", str(path),
+           "--worker", device]
+    if reverse:
+        cmd.append("--reverse")
+    row = dict(round=i, home=label, device=device, timestamp=time.time())
+    row["swap"] = subprocess.getoutput("sysctl -n vm.swapusage")
+    try:
+        p = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=75)
+        row["exit_code"] = p.returncode
+        if p.returncode:
+            row["failure"] = p.stderr[-1200:]
+        else:
+            row.update(json.loads(p.stdout.splitlines()[-1]))
+            if row.get("model_error") or any("error" in r for r in row["entries"]):
+                row["local_log"] = events(row["pid"])
+    except (subprocess.TimeoutExpired, IndexError, ValueError) as exc:
+        row["failure"] = str(exc)
+    return row
+
+
+def compare(paths, used, out):
+    """Separate an ordinary reopen, an unrelated model and a matching specialization."""
+    out.mkdir(parents=True, exist_ok=False)
+    data = dict(rows=[])
+    with exclusive():
+        for i, path in enumerate(paths):
+            # Never compile a later test asset in advance during its control phase.
+            controls = [("original", path, used), ("repeat", path, used),
+                        ("unrelated", paths[-1], out / f"control-{i}"),
+                        ("after-unrelated", path, used), ("fresh", path, out / f"fresh-{i}"),
+                        ("reopen", path, used), ("confirm", path, used)]
+            if path == paths[-1]:
+                break
+            for label, asset, home in controls:
+                if home != used:
+                    (home / "Library/Caches").mkdir(parents=True)
+                row = attempt(asset, out, i, label, home, "ane")
+                row["asset"] = asset.name
+                print(i, label, row.get("entries", row.get("failure")), flush=True)
+                data["rows"].append(row)
+                write(out / "load.json", data)
+
+
 def probe(path, used, out):
     out.mkdir(parents=True, exist_ok=False)
     fresh = out / "new-home"
@@ -71,27 +119,7 @@ def probe(path, used, out):
                 order.reverse()
             for device in ("ane", "gpu", "default"):
                 for label, home in order:
-                    if min(shutil.disk_usage(x).free for x in (out, "/")) < 2*1024**3:
-                        raise RuntimeError("low disk space")
-                    env = dict(os.environ, HOME=str(home), CFFIXED_USER_HOME=str(home),
-                               XDG_CACHE_HOME=str(home / ".cache"))
-                    cmd = [sys.executable, "-m", "examples.coreai.load_probe", str(path),
-                           "--worker", device]
-                    if i % 2:
-                        cmd.append("--reverse")
-                    row = dict(round=i, home=label, device=device, timestamp=time.time())
-                    row["swap"] = subprocess.getoutput("sysctl -n vm.swapusage")
-                    try:
-                        p = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=75)
-                        row["exit_code"] = p.returncode
-                        if p.returncode:
-                            row["failure"] = p.stderr[-1200:]
-                        else:
-                            row.update(json.loads(p.stdout.splitlines()[-1]))
-                            if row.get("model_error") or any("error" in r for r in row["entries"]):
-                                row["local_log"] = events(row["pid"])
-                    except (subprocess.TimeoutExpired, IndexError, ValueError) as exc:
-                        row["failure"] = str(exc)
+                    row = attempt(path, out, i, label, home, device, reverse=i % 2)
                     print(i, device, label, row.get("entries", row.get("failure")), flush=True)
                     data["rows"].append(row)
                     write(out / "load.json", data)
@@ -101,6 +129,7 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("asset", type=Path)
     p.add_argument("--used-home", type=Path)
+    p.add_argument("--controls", type=Path, nargs="+", help="more test assets, last is unrelated control")
     p.add_argument("--out", type=Path)
     p.add_argument("--worker", choices=("ane", "gpu", "cpu", "default"))
     p.add_argument("--reverse", action="store_true")
@@ -108,6 +137,12 @@ if __name__ == "__main__":
     if args.worker:
         print(json.dumps(worker(args.asset, args.worker, args.reverse)))
     elif args.used_home and args.used_home.is_dir() and args.out:
-        probe(args.asset.resolve(), args.used_home.resolve(), args.out.resolve())
+        if args.controls:
+            paths = [args.asset.resolve()] + [x.resolve() for x in args.controls]
+            if len(set(paths)) != len(paths):
+                p.error("provide distinct assets")
+            compare(paths, args.used_home.resolve(), args.out.resolve())
+        else:
+            probe(args.asset.resolve(), args.used_home.resolve(), args.out.resolve())
     else:
         p.error("provide an existing experiment --used-home and a new --out")
