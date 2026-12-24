@@ -20,6 +20,8 @@ def device_lock():
 
 @pytest.mark.parametrize("kind,device", [
     ("original", "gpu"), ("heads", "ane"), ("fused", "ane"), ("dynamic", "gpu"),
+    ("fixed", "ane"), ("split_channels", "ane"), ("split_heads", "ane"),
+    ("q128", "ane"), ("hq256", "ane"),
     ("full", "gpu"), ("explicit", "gpu"), ("slice", "gpu"), ("gated", "ane"),
 ])
 def test_transformer(tmp_path, kind, device):
@@ -29,5 +31,5 @@ def test_transformer(tmp_path, kind, device):
     assert p.returncode == 0, (p.returncode, p.stderr)
     result = json.loads(p.stdout)
     assert result["max_error"] < .005
-    if kind in {"full", "explicit", "slice", "gated"}:
+    if kind in {"full", "explicit", "slice", "gated", "fixed", "split_channels", "split_heads"}:
         assert len(result["errors"]) == 21

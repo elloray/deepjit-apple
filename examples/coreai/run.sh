@@ -18,7 +18,6 @@ else
     . "$D/venv/bin/activate"
     uv pip install coreai-core==1.0.0 numpy==2.5.5 pybind11==3.1.0 pytest==9.2.0
 fi
-examples/coreai/build.sh "$D/build"
 export PYTHONPATH="$PWD:$D/build" COREAI_JIT_CACHE_DIR="$D/cache"
 export HOME="$D/home" CFFIXED_USER_HOME="$D/home" USE_OS_COREAI=1
 unset USE_LOCAL_COREAI
@@ -28,6 +27,7 @@ import subprocess
 import sys
 from examples.coreai.power import exclusive
 with exclusive():
+    subprocess.run(["examples/coreai/build.sh", os.path.join(os.environ["D"], "build")], check=True)
     dest = os.path.join(os.environ["D"], "hello.aimodel")
     for mode in ("save", "run"):
         subprocess.run([sys.executable, "examples/coreai/smoke.py", mode, dest], check=True)
@@ -38,6 +38,9 @@ with exclusive():
                    check=True)
 CHECKS
 DEEPJIT_COREAI_TEST_DEVICE=1 python -m pytest -q -p no:cacheprovider tests/coreai/test_workloads.py
+if [ "${1:-}" = "--check-only" ]; then
+    exit 0
+fi
 out="$D/build/results"
 python -m examples.coreai.lifecycle "$out"
 python -m examples.coreai.layouts "$out" 32
