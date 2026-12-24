@@ -11,6 +11,34 @@ from .power import integrate, read_log
 from deep_jit.coreai.routing import Router, cost
 
 
+class _OriginalRouter(Router):
+    """Read-only replay of archived reports. Production always selects the current version."""
+    VERSION = 1
+    STABLE_ORDER = False
+    PAIRED_ENERGY = False
+
+
+class _PairedRouter(_OriginalRouter):
+    VERSION = 2
+    PAIRED_ENERGY = True
+
+
+class _OrderedRouter(_OriginalRouter):
+    VERSION = 2
+    STABLE_ORDER = True
+
+
+def _archived_policy(key):
+    # The original suite and the ablation suite independently shipped v2.
+    if key["version"] == 2:
+        return _OrderedRouter if key["context"].get("suite") == 2 else _PairedRouter
+    if key["version"] == 1:
+        return _OriginalRouter
+    if key["version"] == Router.VERSION:
+        return Router
+    raise ValueError(f"unknown plan version {key['version']}")
+
+
 def summary(data, path):
     groups = defaultdict(list)
     failed = {f["candidate"] for f in data["failures"]}
@@ -31,6 +59,9 @@ def summary(data, path):
         result = dict(task=ctx["task"], length=ctx["length"], mode=data["mode"], phase=phase,
                       candidate=candidate, seed=data["seed"], max_error=max(r["max_error"] for r in rows),
                       cache="/".join(r["cache"] for r in rows), samples=min(r["samples"] for r in rows))
+        # Older archives predate per-load recovery diagnostics.
+        result["recovered_rounds"] = (sum(r["recovered"] for r in rows)
+                                      if all("recovered" in r for r in rows) else None)
         tokens = {"encode": ctx["length"], "prefill": ctx["length"], "chain16": 16}.get(phase, 1)
         result["unit"] = "request" if phase.startswith("request") else "token"
         for key in ("ms", "p95", "chip_w", "cpu_w", "gpu_w", "ane_w", "mj", "edp"):
@@ -59,7 +90,8 @@ def audit_plans(out, runs):
             if "calibrate" not in pair:
                 continue
             calibration = pair["calibrate"]
-            probe = Router(tmp, key["context"], key["candidates"])
+            policy = _archived_policy(key)
+            probe = policy(tmp, key["context"], key["candidates"])
             probe.fit(calibration["rows"], phase, steps,
                       {f["candidate"] for f in calibration["failures"]})
             if probe.path.name != path.name or json.loads(probe.path.read_text()) != saved:
@@ -68,8 +100,8 @@ def audit_plans(out, runs):
             if "evaluate" not in pair:
                 continue
             evaluation = pair["evaluate"]
-            if evaluation["seed"] == calibration["seed"]:
-                raise ValueError("evaluation reused the calibration seed")
+            if abs(evaluation["seed"] - calibration["seed"]) < 2:
+                raise ValueError("evaluation reused a calibration session seed")
             for selection in evaluation["selection"]:
                 if phase != selection["phase"] or "error" in selection:
                     continue

@@ -10,8 +10,8 @@ import platform
 import shutil
 import subprocess
 import sys
-import time
 import tempfile
+import time
 
 from deep_jit.coreai import canonical
 from deep_jit.coreai.routing import Router, GOALS, DEVICES
@@ -55,13 +55,13 @@ def candidates(task, ablate=False, long_context=False):
     return legacy + [d + "/" + kinds[0] for d in ("default", "cpu")]
 
 
-def context(env, task, n, ablate=False, long_context=False, fresh_workers=False):
+def context(env, task, n, ablate=False, long_context=False, fresh_workers=False, invalidate_ane_cache=False):
     from .graphs import graph
     spec, _ = graph(n, "original" if task == "encoder" else "full").snapshot()
     key = {k: env[k] for k in ("hardware", "memory", "toolchain", "supply", "macmon")}
     return dict(**key, task=task, length=n, model=hashlib.sha256(spec.encode()).hexdigest(),
-                suite=2, ablate=ablate, long_context=long_context, fresh_workers=fresh_workers,
-                revisions=revisions())
+                suite=3, invalidate_ane_cache=invalidate_ane_cache, ablate=ablate,
+                long_context=long_context, fresh_workers=fresh_workers, revisions=revisions())
 
 
 def revisions():
@@ -111,12 +111,40 @@ def write(path, data):
     tmp.replace(path)
 
 
+def check_space(out):
+    """Reserve scratch space where the worker actually writes its artifacts."""
+    home = Path(os.environ.get("CFFIXED_USER_HOME") or Path.home())
+    cache = os.getenv("COREAI_JIT_CACHE_DIR") or os.getenv("DJ_JIT_CACHE_DIR") or str(Path.home() / ".dj")
+    roots = [out, home, Path(tempfile.gettempdir()), *(Path(p) for p in cache.split(":"))]
+    for path, gib in [(Path("/"), 1)] + [(root, 2) for root in roots]:
+        # A cache miss can create a previously absent directory.
+        parent = path.resolve()
+        while not parent.exists():
+            parent = parent.parent
+        reserve = gib * 1024**3
+        free = shutil.disk_usage(parent).free
+        if free < reserve:
+            raise RuntimeError(f"low disk space at {parent}: {free} bytes free, {reserve} required")
+
+
+def check_evaluation_seed(out, ctx, seed):
+    # Separate CLI runs may specify different --calibration-seed values.
+    path = out / f"calibrate-{ctx['task']}-{ctx['length']}.json"
+    if not path.exists():
+        raise RuntimeError("no matching calibration, run calibrate")
+    saved = json.loads(path.read_text())
+    if not saved["complete"] or saved["mode"] != "calibrate" or saved["context"] != ctx:
+        raise RuntimeError("calibration incomplete or stale, use matching results")
+    if abs(saved["seed"] - seed) < 2:
+        raise RuntimeError("evaluation reused a calibration session seed")
+
+
 def group(args, task, n, mode):
     out = args.out
     name = f"{mode}-{task}-{n}"
     env = environment()
     pool = candidates(task, args.ablate, args.long_context)
-    ctx = context(env, task, n, args.ablate, args.long_context, args.fresh_workers)
+    ctx = context(env, task, n, args.ablate, args.long_context, args.fresh_workers, args.invalidate_ane_cache)
     routers = routes(out, ctx, pool)
     selection = []
     phases = ["encode"] if task == "encoder" else ["prefill", "decode", "chain16", "request1", "request16"]
@@ -124,6 +152,7 @@ def group(args, task, n, mode):
         phases = ["prefill", "decode", "request16"]
     targets = {c: phases for c in pool}
     if mode == "evaluate":
+        check_evaluation_seed(out, ctx, args.evaluation_seed)
         targets = {}
         for phase, router in routers.items():
             if not router.path.exists():
@@ -139,11 +168,16 @@ def group(args, task, n, mode):
                     requested = targets.setdefault(choice.candidate, [])
                     if phase not in requested:
                         requested.append(phase)
-        # Re-measure fixed baselines independently on the evaluation seed too.
-        for c in (pool if args.ablate else pool[:2]):
-            if c not in json.loads(next(iter(routers.values())).path.read_text())["failed"]:
-                targets[c] = list(routers)
-    seed = 907 if mode == "evaluate" else 71
+        # Also compare against fixed baselines, or every qualified alternative.
+        for phase, router in routers.items():
+            failed = json.loads(router.path.read_text())["failed"]
+            for c in (pool if args.ablate or args.evaluate_all else pool[:2]):
+                if c in failed:
+                    continue
+                requested = targets.setdefault(c, [])
+                if phase not in requested:
+                    requested.append(phase)
+    seed = args.evaluation_seed if mode == "evaluate" else args.calibration_seed
     rows, failures, errors = [], [], {}
     data = dict(mode=mode, seed=seed, context=ctx, environment=env, selection=selection,
                 errors=errors, failures=failures, rows=rows, complete=False)
@@ -156,11 +190,10 @@ def group(args, task, n, mode):
             for candidate in active[i:] + active[:i]:
                 if any(f["candidate"] == candidate for f in failures):
                     continue
-                if min(shutil.disk_usage(out).free, shutil.disk_usage("/").free) < 2 * 1024**3:
-                    raise RuntimeError("low disk space")
+                check_space(out)
                 job = dict(mode=mode, length=n, seed=seed, candidate=candidate,
                            phases=targets[candidate], errors=errors.get(candidate), ablate=args.ablate,
-                           long_context=args.long_context)
+                           long_context=args.long_context, invalidate_ane_cache=args.invalidate_ane_cache)
                 print(name, i, candidate, flush=True)
                 result, failure = child(job, args.timeout, fresh_root=out if args.fresh_workers else None)
                 if failure:
@@ -170,6 +203,7 @@ def group(args, task, n, mode):
                     errors[candidate] = result["errors"]
                     for r in result["rows"]:
                         rows.append(dict(candidate=candidate, round=i, cache=result["cache"],
+                                         recovered=result["recovered"],
                                          max_error=max(result["errors"]), **r))
                 write(path, data)
     if mode != "validate":
@@ -195,10 +229,18 @@ def main():
                         help="matched full/KV and query-block ablations, up to 384 head/chunk groups")
     parser.add_argument("--fresh-workers", action="store_true",
                         help="use a disposable SDK home per process, sharing committed DeepJIT assets")
+    parser.add_argument("--invalidate-ane-cache", action="store_true",
+                        help="allow one targeted ANE re-specialization on a matching function-load error")
     parser.add_argument("--timeout", type=int, default=150)
+    parser.add_argument("--calibration-seed", type=int, default=71)
+    parser.add_argument("--evaluation-seed", type=int, default=907)
+    parser.add_argument("--evaluate-all", action="store_true",
+                        help="independently time all qualified full requests, including unselected peers")
     args = parser.parse_args()
     if args.long_context:
         args.ablate = True
+    if args.mode == "all" and abs(args.calibration_seed - args.evaluation_seed) < 2:
+        parser.error("keep both evaluation sessions independent of the calibration seeds")
     args.out.mkdir(parents=True, exist_ok=True)
     for task, lengths in [("encoder", args.encoder), ("decoder", args.decoder)]:
         for n in lengths:

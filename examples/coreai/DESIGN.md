@@ -28,3 +28,28 @@ During bring-up on this host the first version ignored the state argument during
 * `tests/coreai/test_routing.py` covers paired EDP, incomplete measurements, rejection, reload, stale plans, noisy ranges, request confirmation and missing power.
 * `tests/coreai/test_workloads.py` exercises isolated workers on the device. `tests/coreai/check_report.py` optionally exercises generated pages with Playwright and an offline Chromium instance.
 * A plan may lose on a different input or under different background load. Evaluation does not overwrite calibration. Treat missing data or failed candidates as unqualified. The controller prioritizes preserving raw evidence over hiding regressions.
+
+## Specialization recovery and energy routing
+
+Both recovery methods require explicit opt-in. The targeted path uses `invalidate_ane_cache=True`. The isolated path uses `recovery_dir` to prime the verified asset in a subprocess. They share a single retry limit per compile or load, including explicit loads dispatched to worker threads. See [the runtime options](README.md#optional-graph-and-request-apis) for details.
+
+The macOS 27 Swift SDK exposes [AIModelCache](https://developer.apple.com/documentation/coreai/aimodelcache) and [specialization management](https://developer.apple.com/documentation/coreai/managing-model-specialization-and-caching). The installed coreai-core 1.0.0 Python facade does not expose per-entry eviction. The [Swift helper](../../csrc/coreai_cache.swift) links into the same Python process so it uses the host's default cache identity. It takes the source URL and reconstructs the preferred neural engine options. It never inspects private cache paths. The Python bridge matches the Foundation error domain during function resolution because this runtime exposes only a localized RuntimeError. It never evicts on initial model open failure, a missing function, a state schema mismatch, a GPU or automatic preference, or a failed launch. A failed repair stops after one attempt.
+
+The original decoder energy decision guarded only the first baseline. In a field with several competitive alternatives, compare complete requests by matching round numbers. For each peer, let the gap be its energy minus the energy of the median winner. Two cases qualify for a tie-break.
+
+* The difference of the two medians is at most 3% of the winning median.
+* The peer wins or ties in at least one matched round, and the median paired gap is no larger than its median absolute deviation.
+
+Only accept a peer whose slowest mean latency beats the winner's fastest mean latency and whose maximum round energy is no higher. Prefer the lowest maximum energy among these peers, breaking ties by median energy. Keep the existing baseline protection when it explicitly retained a baseline. This policy does not infer a hardware or length threshold. The evaluation seed never participates in fitting. The current policy is version 3. Report replay distinguishes the paired energy policy in suite 1 from the stable candidate order in suite 2, which both used version 2. Version 1 is also available for offline audit.
+
+After [building](README.md#reproduce-from-the-repository-root), use a fresh output directory to keep the first measurements intact.
+
+```sh
+R="$D/build/reload-energy/verified"
+python -m examples.coreai.benchmark all --out "$R" --encoder 1024 --decoder 2048 \
+  --calibration-seed 1911 --evaluation-seed 3721 --evaluate-all --invalidate-ane-cache
+python -m examples.coreai.report "$R"
+python -m examples.coreai.route decoder 2048 --goal energy --steps 16 --out "$R" --invalidate-ane-cache
+```
+
+The two seeds and their adjacent session seeds must be disjoint. The extra evaluation flag measures all qualified peers on independent full requests even when a plan did not select them. Per-window JSON records the graph cache origin and whether specialization recovery was needed.

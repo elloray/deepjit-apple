@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 
 from deep_jit.coreai.routing import Router, GOALS, DEVICES, valid
-from .benchmark import candidates, context, environment
+from .benchmark import candidates, check_evaluation_seed, context, environment
 from .graphs import graph, entry_name, options
 from .reference import error, forward, inputs
 from .session import Decoder
@@ -18,8 +18,9 @@ def verified(out, ctx, phase):
     if not path.exists():
         return None
     data = json.loads(path.read_text())
-    if data["context"] != ctx or not data["complete"] or data["seed"] == 71:
+    if data["context"] != ctx or not data["complete"] or data["mode"] != "evaluate":
         raise RuntimeError("evaluation incomplete or stale, use matching results")
+    check_evaluation_seed(out, ctx, data["seed"])
     failed = {x["candidate"] for x in data["failures"]}
     return {name for name, errors in data["errors"].items()
             if name not in failed and errors and all(0 <= x < .005 for x in errors)
@@ -30,7 +31,8 @@ async def run(args):
     n = args.length
     steps = args.steps if args.task == "decoder" else 0
     phase = f"request{steps}" if steps else "encode"
-    ctx = context(environment(), args.task, n, args.ablate, args.long_context, args.fresh_workers)
+    ctx = context(environment(), args.task, n, args.ablate, args.long_context, args.fresh_workers,
+                  args.invalidate_ane_cache)
     key = dict(**ctx, phase=phase, steps=steps)
     router = Router(args.out / "plans", key, candidates(args.task, args.ablate, args.long_context))
 
@@ -40,6 +42,7 @@ async def run(args):
     eligible = verified(args.out, ctx, phase) if args.ablate and router.path.exists() else None
     choice, jit, kernel, origin = await router.compile(
         factory, goal=args.goal, device=args.device, eligible=eligible,
+        invalidate_ane_cache=args.invalidate_ane_cache,
         required=lambda c: ("prefill", "decode") if steps else (entry_name(n, c.variant),))
     if not steps:
         x = inputs(n, 1234)
@@ -51,7 +54,8 @@ async def run(args):
         session = Decoder(jit, kernel, n, choice.variant, host_steps=args.ablate).session()
         y = await session.request(prompt, tokens[:steps])
         ref = forward(np.concatenate([prompt, *tokens[:steps]], axis=3), causal=True)[..., -1:]
-    print(json.dumps(dict(**vars(choice), phase=phase, cache=origin, relative_l2=error(y, ref))))
+    print(json.dumps(dict(**vars(choice), phase=phase, cache=origin, recovered=kernel.recovered,
+                          relative_l2=error(y, ref))))
 
 
 if __name__ == "__main__":
@@ -63,6 +67,8 @@ if __name__ == "__main__":
     parser.add_argument("--long-context", action="store_true")
     parser.add_argument("--fresh-workers", action="store_true",
                         help="use plans from isolated workers and open in a private SDK home")
+    parser.add_argument("--invalidate-ane-cache", action="store_true",
+                        help="use plans calibrated with targeted ANE re-specialization enabled")
     parser.add_argument("--device", default="auto", choices=DEVICES)
     parser.add_argument("--goal", default="latency", choices=GOALS)
     parser.add_argument("--out", type=Path, default=Path("build/coreai/results"))

@@ -56,7 +56,7 @@ def rank(rows, candidates, phase, goal, steps=0):
     return table
 
 
-def winner(table, baseline):
+def winner(table, baseline, *, stable_order=True):
     best = min(table, key=lambda x: table[x]["median"])
     if baseline in table and baseline != best:
         base, new = table[baseline], table[best]
@@ -66,11 +66,46 @@ def winner(table, baseline):
     # Ordered variants are increasingly speculative. Avoid swapping between
     # near-equal optimizations on calibration noise, even far from the baseline.
     for name, previous in table.items():
-        if name == best:
+        if not stable_order or name == best:
             break
         if previous["median"] * .97 < table[best]["median"]:
             return name, f"stable order: {best} within 3% of {name}"
     return best, "minimum median cost"
+
+
+def request_energy_winner(rows, phase, table, best, reason):
+    """Resolve uncertain energy rankings using paired complete requests.
+
+    A large speedup over the baseline says nothing about whether *two*
+    fast paths can be distinguished. Require evidence before paying a
+    clear latency penalty for a small, inconsistent energy advantage.
+    """
+    samples = {c: valid([r for r in rows if r["candidate"] == c], phase) for c in table}
+    leader = samples[best]
+    alternatives = {}
+    for candidate, group in samples.items():
+        if candidate == best or len(group) != len(leader):
+            continue
+        # A tie-break can only move to a consistently faster peer with
+        # no worse observed peak energy. Keep an unambiguous energy win.
+        if (max(r["ms"] for r in group) >= min(r["ms"] for r in leader)
+                or table[candidate]["high"] > table[best]["high"]):
+            continue
+        gaps = [peer["mj"] - first["mj"] for peer, first in zip(group, leader)]
+        center = median(gaps)
+        mad = median(abs(g - center) for g in gaps)
+        delta = table[candidate]["median"] - table[best]["median"]
+        # A difference of medians can have the opposite sign to the
+        # median of paired differences (for example during load drift).
+        if delta <= .03 * table[best]["median"] or (min(gaps) <= 0 and center <= mad):
+            alternatives[candidate] = (table[candidate]["high"], table[candidate]["median"],
+                                       f"uncertain energy vs {best}, gap {delta:.2f} mJ, "
+                                       f"paired median {center:.2f} ± MAD {mad:.2f} mJ, "
+                                       "faster with no higher peak")
+    if not alternatives:
+        return best, reason
+    selected = min(alternatives, key=lambda c: alternatives[c][:2])
+    return selected, alternatives[selected][2]
 
 
 @dataclass(frozen=True)
@@ -90,13 +125,17 @@ class Choice:
 
 class Router:
     """Candidate IDs are 'preference/variant'. First candidate is the safe baseline."""
+    VERSION = 3
+    STABLE_ORDER = True
+    PAIRED_ENERGY = True
+
     def __init__(self, directory, context, candidates):
         self.candidates = tuple(candidates)
         if (not self.candidates or len(set(self.candidates)) != len(self.candidates) or
                 any(c.partition("/")[0] not in DEVICES[1:] or not c.partition("/")[2]
                     for c in self.candidates)):
             raise ValueError("use unique default, cpu, ane or gpu preferences with /name")
-        self.key = canonical(dict(version=2, context=context, candidates=self.candidates))
+        self.key = canonical(dict(version=self.VERSION, context=context, candidates=self.candidates))
         self.path = Path(directory) / (hashlib.sha256(self.key.encode()).hexdigest() + ".json")
         self._runtimes = {}
 
@@ -123,7 +162,12 @@ class Router:
                 if not table:
                     continue
                 estimate = min(estimates, key=lambda k: estimates[k]["median"]) if estimates else None
-                selected, reason = winner(table, allowed[0])
+                # On full requests the paired energy test replaces the generic
+                # near-tie rule. Both policies keep the baseline range guard.
+                paired = self.PAIRED_ENERGY and steps and goal == "energy"
+                selected, reason = winner(table, allowed[0], stable_order=self.STABLE_ORDER and not paired)
+                if paired and selected == min(table, key=lambda c: table[c]["median"]):
+                    selected, reason = request_energy_winner(rows, phase, table, selected, reason)
                 plans[device + "/" + goal] = dict(candidate=selected, reason=reason,
                     measured=table, estimated=estimates, predicted=estimate)
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -175,6 +219,8 @@ class Router:
     async def compile(self, factory, *, goal="latency", device="auto", required=(),
                       eligible=None, **runtime_options):
         """Try qualified alternatives before state creation. Never replay a launch."""
+        if runtime_options.get("recovery_dir") is not None:
+            runtime_options["recovery_dir"] = str(Path(runtime_options["recovery_dir"]).resolve())
         errors = []
         for choice in self._choices(goal, device):
             if eligible is not None and choice.candidate not in eligible:

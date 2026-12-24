@@ -12,10 +12,10 @@ from .reference import inputs, forward, error, projected_cache, cache_error
 from .session import Decoder
 
 
-async def prepare(n, kind, device, timing=None, *, long_context=False):
+async def prepare(n, kind, device, timing=None, *, long_context=False, invalidate_ane_cache=False):
     if kind == "slice" and device != "gpu":
         raise ValueError("unsafe preference for slice_update")
-    jit = Runtime(device=device)
+    jit = Runtime(device=device, invalidate_ane_cache=invalidate_ane_cache)
     if timing is None:
         kernel, origin = await jit.compile(graph(n, kind), options=options(kind, long_context))
     else:
@@ -48,8 +48,8 @@ async def prepare(n, kind, device, timing=None, *, long_context=False):
     if kind in ENCODERS:
         async def run(x):
             return (await jit.launch(kernel, {"x": x}, entry=entry_name(n, kind)))["y"]
-        return run, origin
-    return Decoder(jit, kernel, n, kind, host_steps=timing is not None), origin
+        return run, origin, kernel.recovered
+    return Decoder(jit, kernel, n, kind, host_steps=timing is not None), origin, kernel.recovered
 
 
 def vectors(n, seed):
@@ -100,10 +100,10 @@ async def check(model, n, seed):
 
 
 async def main(n, kind, device, seed):
-    model, origin = await prepare(int(n), kind, device)
+    model, origin, recovered = await prepare(int(n), kind, device)
     errors = await check(model, int(n), int(seed))
     print(json.dumps(dict(device=device, variant=kind, length=int(n), cache=origin,
-                          seed=int(seed), errors=errors, max_error=max(errors))))
+                          recovered=recovered, seed=int(seed), errors=errors, max_error=max(errors))))
 
 
 if __name__ == "__main__":

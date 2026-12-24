@@ -59,7 +59,9 @@ async def run(job):
     n, seed = job["length"], job["seed"]
     device, kind = job["candidate"].split("/")
     timing = {} if job.get("ablate") else None
-    model, origin = await prepare(n, kind, device, timing, long_context=job.get("long_context", False))
+    model, origin, recovered = await prepare(n, kind, device, timing,
+                                             long_context=job.get("long_context", False),
+                                             invalidate_ane_cache=job.get("invalidate_ane_cache", False))
     errors = job.get("errors") or await check(model, n, seed)
     rows = []
     if job["mode"] != "validate":
@@ -68,7 +70,7 @@ async def run(job):
     if timing is not None:
         for row in rows:
             row.update(timing, process_peak_rss_bytes=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
-    return dict(errors=errors, cache=origin, rows=rows)
+    return dict(errors=errors, cache=origin, recovered=recovered, rows=rows)
 
 
 if __name__ == "__main__":

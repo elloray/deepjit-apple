@@ -149,3 +149,139 @@ def test_veto_does_not_change_device_or_replay(tmp_path, monkeypatch):
     with pytest.raises(RuntimeError, match="no loadable"):
         asyncio.run(r.compile(lambda s: (s, {}), device="ane", eligible={"cpu/base"}))
     assert attempts == ["extra"]
+
+
+def energy_rows(name, ms, values):
+    requests = rows_for(name, ms, 0, "request16")
+    for row, mj in zip(requests, values):
+        row["mj"] = mj
+    return rows_for(name, 3, 10, "prefill") + rows_for(name, 1, 4, "decode") + requests
+
+
+def test_paired_request_energy(tmp_path):
+    # The slower peer has a lower median but loses two matched rounds,
+    # including the worst observed round. No model or device-specific rule.
+    data = (energy_rows("gpu/base", 400, [3000, 3100, 3200])
+            + energy_rows("ane/quick", 60, [396, 489, 532])
+            + energy_rows("ane/slow", 100, [459, 469, 608]))
+    router = Router(tmp_path, {"steps": 16}, ["gpu/base", "ane/slow", "ane/quick"])
+    plans = router.fit(data[::-1], "request16", 16)
+    assert plans["auto/energy"]["candidate"] == "ane/quick"
+    assert "paired median" in router.choose("energy", "ane").reason
+    assert router.choose("energy", "gpu").candidate == "gpu/base"
+    assert router.choose("latency").candidate == "ane/quick"
+    assert router.choose("balanced").candidate == "ane/quick"
+    assert json.loads(router.key)["version"] == 3
+
+
+def test_archived_energy_policy_is_only_used_for_replay(tmp_path):
+    from examples.coreai.report import _OriginalRouter, audit_plans
+
+    data = (energy_rows("gpu/base", 400, [3000, 3100, 3200])
+            + energy_rows("ane/quick", 60, [396, 489, 532])
+            + energy_rows("ane/slow", 100, [459, 469, 608]))
+    args = (tmp_path / "plans", {"steps": 16, "phase": "request16"},
+            ["gpu/base", "ane/slow", "ane/quick"])
+    archived = _OriginalRouter(*args)
+    archived.fit(data, "request16", 16)
+    selection = dict(phase="request16", goal="energy", device="auto", candidate="ane/slow")
+    runs = [dict(mode="calibrate", context={}, seed=71, failures=[], rows=data),
+            dict(mode="evaluate", context={}, seed=907, selection=[selection])]
+    assert audit_plans(tmp_path, runs) == 1
+    assert not Router(*args).choose("energy").calibrated
+    runs[1]["seed"] = runs[0]["seed"] + 1
+    with pytest.raises(ValueError, match="session seed"):
+        audit_plans(tmp_path, runs)
+
+
+@pytest.mark.parametrize("quick,slow", [
+    ([550, 540, 535], [405, 380, 410]),  # clear energy win
+    ([396, 489, 532], [459, 469, 512]),  # quick has higher peak
+    ([396, 489, None], [459, 469, 608]),  # no power in one quick round
+    ([485, 510, 530], [450, 470, 560]),  # paired lead outside dispersion
+])
+def test_energy_guard_keeps_supported_winner(tmp_path, quick, slow):
+    data = (energy_rows("ane/base", 400, [3000, 3100, 3200])
+            + energy_rows("gpu/b", 60, quick) + energy_rows("gpu/a", 100, slow))
+    router = Router(tmp_path, {}, ["ane/base", "gpu/a", "gpu/b"])
+    router.fit(data, "request16", 16)
+    assert router.choose("energy").candidate == "gpu/a"
+
+
+def test_benchmark_reserves_space_on_output_cache_and_temp_volumes(monkeypatch, tmp_path):
+    from pathlib import Path
+    from types import SimpleNamespace
+    from examples.coreai import benchmark
+
+    work = tmp_path.resolve()
+    cache = work / "cache"
+    cache.mkdir()
+    monkeypatch.setenv("CFFIXED_USER_HOME", str(work))
+    monkeypatch.setenv("COREAI_JIT_CACHE_DIR", str(cache / "new"))
+    monkeypatch.setattr(benchmark.tempfile, "gettempdir", lambda: str(work))
+    gib = 1024**3
+    available = {Path("/"): 1.5 * gib, work: 3 * gib, cache: 3 * gib}
+    monkeypatch.setattr(benchmark.shutil, "disk_usage", lambda p: SimpleNamespace(free=available[p]))
+    benchmark.check_space(work)
+    for root in available:
+        previous = available[root]
+        available[root] = .9 * gib if root == Path("/") else 1.9 * gib
+        with pytest.raises(RuntimeError, match="low disk space"):
+            benchmark.check_space(work)
+        available[root] = previous
+
+
+@pytest.mark.parametrize("suite,expected", [(1, "ane/slow"), (2, "ane/first")])
+def test_distinct_v2_plans_only_replayed_offline(tmp_path, suite, expected):
+    from examples.coreai.report import _OrderedRouter, _PairedRouter, audit_plans
+
+    data = (energy_rows("gpu/base", 400, [3000]*3)
+            + energy_rows("ane/first", 150, [401]*3)
+            + energy_rows("ane/slow", 100, [400]*3))
+    ctx = dict(suite=suite, length=2048)
+    key = dict(**ctx, steps=16, phase="request16")
+    args = (tmp_path / "plans", key, ["gpu/base", "ane/first", "ane/slow"])
+    archived = (_PairedRouter if suite == 1 else _OrderedRouter)(*args)
+    archived.fit(data, "request16", 16)
+    assert archived.choose("energy").candidate == expected
+    assert not Router(*args).choose("energy").calibrated
+    assert audit_plans(tmp_path, [dict(mode="calibrate", context=ctx, rows=data, failures=[])]) == 1
+
+
+def test_separate_cli_runs_use_recorded_seed_and_shape(tmp_path):
+    from examples.coreai.benchmark import check_evaluation_seed
+
+    ctx = dict(task="encoder", length=4096, invalidate_ane_cache=True)
+    with pytest.raises(RuntimeError, match="no matching"):
+        check_evaluation_seed(tmp_path, ctx, 71)
+    path = tmp_path / "calibrate-encoder-4096.json"
+    path.write_text(json.dumps(dict(context=ctx, mode="calibrate", seed=1911, complete=True)))
+    check_evaluation_seed(tmp_path, ctx, 71)
+    for seed in [1910, 1911, 1912]:
+        with pytest.raises(RuntimeError, match="session seed"):
+            check_evaluation_seed(tmp_path, ctx, seed)
+    with pytest.raises(RuntimeError, match="stale"):
+        check_evaluation_seed(tmp_path, dict(ctx, invalidate_ane_cache=False), 71)
+    with pytest.raises(RuntimeError, match="no matching"):
+        check_evaluation_seed(tmp_path, dict(ctx, length=2048), 71)
+
+
+def test_router_separates_opt_in_recovery_and_accepts_path(tmp_path, monkeypatch):
+    import asyncio
+    from deep_jit.coreai import routing
+
+    options = []
+
+    class Fake:
+        def __init__(self, **kwargs):
+            options.append(kwargs)
+
+        async def compile(self, graph, options):
+            return graph, "memory"
+
+    monkeypatch.setattr(routing, "Runtime", Fake)
+    router = Router(tmp_path, {}, ["ane/main"])
+    for kwargs in ({}, {"recovery_dir": tmp_path}, {"recovery_dir": str(tmp_path)}, {"invalidate_ane_cache": True}):
+        asyncio.run(router.compile(lambda s: (s, {}), **kwargs))
+    assert options == [dict(device="ane"), dict(device="ane", recovery_dir=str(tmp_path.resolve())),
+                       dict(device="ane", invalidate_ane_cache=True)]
