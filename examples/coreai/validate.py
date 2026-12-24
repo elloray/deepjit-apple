@@ -7,7 +7,7 @@ import numpy as np
 
 from deep_jit.coreai import Runtime
 from .graphs import graph, ENCODERS
-from .reference import inputs, forward, error
+from .reference import inputs, forward, error, projected_cache, cache_error
 from .session import Decoder
 
 
@@ -39,11 +39,17 @@ async def check(model, n, seed):
     ref = forward(np.concatenate([p, *t], axis=3), causal=True)
     ref_b = forward(np.concatenate([other, *u[:2]], axis=3), causal=True)
     errors = [error(await a.prefill(p), ref[..., :n]), error(await b.prefill(other), ref_b[..., :n])]
+    pa = projected_cache(np.concatenate([p, *t], axis=3))
+    pb = projected_cache(np.concatenate([other, *u[:2]], axis=3))
+    errors[0] = max(errors[0], cache_error(a, pa, n))
+    errors[1] = max(errors[1], cache_error(b, pb, n))
     for i, x in enumerate(t):
         pos = n + i
         errors.append(error(await a.decode(x), ref[..., pos:pos+1]))
+        errors[-1] = max(errors[-1], cache_error(a, pa, pos+1))
         if i < 2:
             errors.append(error(await b.decode(u[i]), ref_b[..., pos:pos+1]))
+            errors[-1] = max(errors[-1], cache_error(b, pb, pos+1))
     for bad in (a.decode(t[0]), a.prefill(p.astype(np.float32)), a.prefill(t[0]), a.request(p, []),
                 a.request(p, t + t)):
         try:
@@ -60,6 +66,7 @@ async def check(model, n, seed):
         raise AssertionError("decode without prefill")
     await b.prefill(p)
     errors.append(error(await b.decode(t[0]), ref[..., n:n+1]))
+    errors[-1] = max(errors[-1], cache_error(b, pa, n+1))
     return errors
 
 

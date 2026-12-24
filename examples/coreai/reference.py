@@ -50,3 +50,22 @@ def error(output, expected):
     if not value < .005:
         raise ValueError(f"relative L2 {value}")
     return value
+
+
+def projected_cache(x):
+    """Independent token-major FP32 keys/values for inspecting every state write."""
+    a = x[0, :, 0].T.astype(np.float32)
+    a /= np.sqrt(np.mean(a*a, axis=-1, keepdims=True) + 1e-5)
+    return np.stack([(a @ weights()[key].astype(np.float32).T).T for key in ("k", "v")])
+
+
+def cache_error(session, projected, valid):
+    if session.kv is None:
+        return 0.
+    if isinstance(session.kv, dict):
+        actual = np.stack([session.kv[k].numpy().reshape(768, -1) for k in ("k", "v")])
+    else:
+        actual = session.kv.numpy().reshape(2, 768, -1)
+    if np.any(actual[..., valid:] != 0):
+        raise AssertionError("wrote outside valid prefix")
+    return max(error(a[..., :valid], p[..., :valid]) for a, p in zip(actual, projected))

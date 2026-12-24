@@ -4,7 +4,7 @@ import asyncio
 from coreai import runtime as rt
 import numpy as np
 
-from .graphs import capacity, shape
+from .graphs import capacity, shape, FIXED, EXPLICIT, split_dims
 
 
 def validate(x, length):
@@ -16,8 +16,8 @@ def controls(n, kind):
     cap = capacity(n)
     out = []
     for pos in range(n, n + 16):
-        mask = np.zeros((1, cap + 1, 1), np.float16)
-        mask[:, pos:cap] = -1e4
+        mask = np.zeros((1, cap if kind in FIXED else cap + 1, 1), np.float16)
+        mask[:, pos + int(kind in FIXED):cap] = -1e4
         args = dict(mask=rt.NDArray(mask))
         if kind == "slice":
             args.update(start=rt.NDArray(np.int32([0, 0, 0, pos])),
@@ -61,6 +61,9 @@ class Session:
             if m.kind == "full":
                 self.history = np.zeros(shape(m.n+16), np.float16)
                 self.history[..., :m.n] = prompt
+            elif m.kind in ("split_channels", "split_heads"):
+                self.kv = {k: rt.NDArray(np.zeros(split_dims(m.n, m.kind), np.float16))
+                           for k in ("k", "v")}
             else:
                 self.kv = rt.NDArray(np.zeros((1, 1536, 1, capacity(m.n)), np.float16))
             result = await self._call("prefill", {"x": prompt})
@@ -69,12 +72,16 @@ class Session:
 
     async def _call(self, entry, args):
         state = None
-        if self.model.kind == "explicit":
+        if isinstance(self.kv, dict):
+            args.update(self.kv)
+        elif self.model.kind in EXPLICIT:
             args["kv"] = self.kv
         elif self.kv is not None:
             state = {"kv": self.kv}
         out = await self.model.jit.launch(self.model.kernel, args, entry=entry, state=state)
-        if self.model.kind == "explicit":
+        if isinstance(self.kv, dict):
+            self.kv = {k: out["next_" + k] for k in self.kv}
+        elif self.model.kind in EXPLICIT:
             self.kv = out["next_kv"]
         return out["y"]
 
