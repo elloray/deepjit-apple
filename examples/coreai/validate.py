@@ -19,8 +19,8 @@ async def prepare(n, kind, device):
     if kind in ENCODERS:
         async def run(x):
             return (await jit.launch(kernel, {"x": x}))["y"]
-        return run, origin
-    return Decoder(jit, kernel, n, kind), origin
+        return run, origin, kernel.recovered
+    return Decoder(jit, kernel, n, kind), origin, kernel.recovered
 
 
 def vectors(n, seed):
@@ -64,10 +64,10 @@ async def check(model, n, seed):
 
 
 async def main(n, kind, device, seed):
-    model, origin = await prepare(int(n), kind, device)
+    model, origin, recovered = await prepare(int(n), kind, device)
     errors = await check(model, int(n), int(seed))
     print(json.dumps(dict(device=device, variant=kind, length=int(n), cache=origin,
-                          seed=int(seed), errors=errors, max_error=max(errors))))
+                          recovered=recovered, seed=int(seed), errors=errors, max_error=max(errors))))
 
 
 if __name__ == "__main__":

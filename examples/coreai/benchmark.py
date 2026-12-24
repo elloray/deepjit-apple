@@ -10,6 +10,7 @@ import platform
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
 from deep_jit.coreai import canonical
@@ -76,6 +77,22 @@ def write(path, data):
     tmp.replace(path)
 
 
+def check_space(out):
+    """Reserve scratch space where the worker actually writes its artifacts."""
+    home = Path(os.environ.get("CFFIXED_USER_HOME") or Path.home())
+    cache = os.getenv("COREAI_JIT_CACHE_DIR") or os.getenv("DJ_JIT_CACHE_DIR") or str(Path.home() / ".dj")
+    roots = [out, home, Path(tempfile.gettempdir()), *(Path(p) for p in cache.split(":"))]
+    for path, gib in [(Path("/"), 1)] + [(root, 2) for root in roots]:
+        # A cache miss can create a previously absent directory.
+        parent = path.resolve()
+        while not parent.exists():
+            parent = parent.parent
+        reserve = gib * 1024**3
+        free = shutil.disk_usage(parent).free
+        if free < reserve:
+            raise RuntimeError(f"low disk space at {parent}: {free} bytes free, {reserve} required")
+
+
 def group(args, task, n, mode):
     out = args.out
     name = f"{mode}-{task}-{n}"
@@ -102,11 +119,16 @@ def group(args, task, n, mode):
                     requested = targets.setdefault(choice.candidate, [])
                     if phase not in requested:
                         requested.append(phase)
-        # Re-measure fixed baselines independently on the evaluation seed too.
-        for c in pool[:2]:
-            if c not in json.loads(next(iter(routers.values())).path.read_text())["failed"]:
-                targets[c] = list(routers)
-    seed = 907 if mode == "evaluate" else 71
+        # Also compare against fixed baselines, or every qualified alternative.
+        for phase, router in routers.items():
+            failed = json.loads(router.path.read_text())["failed"]
+            for c in (pool if args.evaluate_all else pool[:2]):
+                if c in failed:
+                    continue
+                requested = targets.setdefault(c, [])
+                if phase not in requested:
+                    requested.append(phase)
+    seed = args.evaluation_seed if mode == "evaluate" else args.calibration_seed
     rows, failures, errors = [], [], {}
     data = dict(mode=mode, seed=seed, context=ctx, environment=env, selection=selection,
                 errors=errors, failures=failures, rows=rows, complete=False)
@@ -119,8 +141,7 @@ def group(args, task, n, mode):
             for candidate in active[i:] + active[:i]:
                 if any(f["candidate"] == candidate for f in failures):
                     continue
-                if min(shutil.disk_usage(out).free, shutil.disk_usage("/").free) < 2 * 1024**3:
-                    raise RuntimeError("low disk space")
+                check_space(out)
                 job = dict(mode=mode, length=n, seed=seed, candidate=candidate,
                            phases=targets[candidate], errors=errors.get(candidate))
                 print(name, i, candidate, flush=True)
@@ -132,6 +153,7 @@ def group(args, task, n, mode):
                     errors[candidate] = result["errors"]
                     for r in result["rows"]:
                         rows.append(dict(candidate=candidate, round=i, cache=result["cache"],
+                                         recovered=result["recovered"],
                                          max_error=max(result["errors"]), **r))
                 write(path, data)
     if mode != "validate":
@@ -153,7 +175,13 @@ def main():
     parser.add_argument("--encoder", nargs="*", type=int, default=ENCODER)
     parser.add_argument("--decoder", nargs="*", type=int, default=DECODER)
     parser.add_argument("--timeout", type=int, default=150)
+    parser.add_argument("--calibration-seed", type=int, default=71)
+    parser.add_argument("--evaluation-seed", type=int, default=907)
+    parser.add_argument("--evaluate-all", action="store_true",
+                        help="independently time all qualified full requests, including unselected peers")
     args = parser.parse_args()
+    if abs(args.calibration_seed - args.evaluation_seed) < 2:
+        parser.error("keep both evaluation sessions independent of the calibration seeds")
     args.out.mkdir(parents=True, exist_ok=True)
     for task, lengths in [("encoder", args.encoder), ("decoder", args.decoder)]:
         for n in lengths:

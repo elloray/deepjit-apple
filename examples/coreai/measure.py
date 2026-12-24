@@ -57,13 +57,13 @@ async def calls(model, n, seed, phases):
 async def run(job):
     n, seed = job["length"], job["seed"]
     device, kind = job["candidate"].split("/")
-    model, origin = await prepare(n, kind, device)
+    model, origin, recovered = await prepare(n, kind, device)
     errors = job.get("errors") or await check(model, n, seed)
     rows = []
     if job["mode"] != "validate":
         async for phase, call in calls(model, n, seed, job["phases"]):
             rows.append(dict(phase=phase, load_avg=os.getloadavg()[0], **await window(call)))
-    return dict(errors=errors, cache=origin, rows=rows)
+    return dict(errors=errors, cache=origin, recovered=recovered, rows=rows)
 
 
 if __name__ == "__main__":

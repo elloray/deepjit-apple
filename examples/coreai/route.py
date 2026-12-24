@@ -33,7 +33,8 @@ async def run(args):
         session = Decoder(jit, kernel, n, choice.variant).session()
         y = await session.request(prompt, tokens[:steps])
         ref = forward(np.concatenate([prompt, *tokens[:steps]], axis=3), causal=True)[..., -1:]
-    print(json.dumps(dict(**vars(choice), phase=phase, cache=origin, relative_l2=error(y, ref))))
+    print(json.dumps(dict(**vars(choice), phase=phase, cache=origin, recovered=kernel.recovered,
+                          relative_l2=error(y, ref))))
 
 
 if __name__ == "__main__":

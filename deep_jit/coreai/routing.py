@@ -65,6 +65,41 @@ def winner(table, baseline):
     return best, "minimum median cost"
 
 
+def request_energy_winner(rows, phase, table, best, reason):
+    """Resolve uncertain energy rankings using paired complete requests.
+
+    A large speedup over the baseline says nothing about whether *two*
+    fast paths can be distinguished. Require evidence before paying a
+    clear latency penalty for a small, inconsistent energy advantage.
+    """
+    samples = {c: valid([r for r in rows if r["candidate"] == c], phase) for c in table}
+    leader = samples[best]
+    alternatives = {}
+    for candidate, group in samples.items():
+        if candidate == best or len(group) != len(leader):
+            continue
+        # A tie-break can only move to a consistently faster peer with
+        # no worse observed peak energy. Keep an unambiguous energy win.
+        if (max(r["ms"] for r in group) >= min(r["ms"] for r in leader)
+                or table[candidate]["high"] > table[best]["high"]):
+            continue
+        gaps = [peer["mj"] - first["mj"] for peer, first in zip(group, leader)]
+        center = median(gaps)
+        mad = median(abs(g - center) for g in gaps)
+        delta = table[candidate]["median"] - table[best]["median"]
+        # A difference of medians can have the opposite sign to the
+        # median of paired differences (for example during load drift).
+        if delta <= .03 * table[best]["median"] or (min(gaps) <= 0 and center <= mad):
+            alternatives[candidate] = (table[candidate]["high"], table[candidate]["median"],
+                                       f"uncertain energy vs {best}, gap {delta:.2f} mJ, "
+                                       f"paired median {center:.2f} ± MAD {mad:.2f} mJ, "
+                                       "faster with no higher peak")
+    if not alternatives:
+        return best, reason
+    selected = min(alternatives, key=lambda c: alternatives[c][:2])
+    return selected, alternatives[selected][2]
+
+
 @dataclass(frozen=True)
 class Choice:
     candidate: str
@@ -82,11 +117,13 @@ class Choice:
 
 class Router:
     """Candidate IDs are 'preference/variant'. First candidate is the safe baseline."""
+    VERSION = 2
+
     def __init__(self, directory, context, candidates):
         self.candidates = tuple(candidates)
         if not self.candidates or any(not c.startswith(("ane/", "gpu/")) or not c[4:] for c in self.candidates):
             raise ValueError("use ane/name or gpu/name")
-        self.key = canonical(dict(version=1, context=context, candidates=self.candidates))
+        self.key = canonical(dict(version=self.VERSION, context=context, candidates=self.candidates))
         self.path = Path(directory) / (hashlib.sha256(self.key.encode()).hexdigest() + ".json")
         self._runtimes = {}
 
@@ -114,6 +151,9 @@ class Router:
                     continue
                 estimate = min(estimates, key=lambda k: estimates[k]["median"]) if estimates else None
                 selected, reason = winner(table, allowed[0])
+                if (self.VERSION >= 2 and steps and goal == "energy"
+                        and selected == min(table, key=lambda c: table[c]["median"])):
+                    selected, reason = request_energy_winner(rows, phase, table, selected, reason)
                 plans[device + "/" + goal] = dict(candidate=selected, reason=reason,
                     measured=table, estimated=estimates, predicted=estimate)
         self.path.parent.mkdir(parents=True, exist_ok=True)

@@ -27,7 +27,7 @@ python examples/coreai/basic.py
 DEEPJIT_COREAI_TEST_DEVICE=1 python -m pytest -q tests/coreai tests/test_executor.py
 ```
 
-The two smoke commands check the standalone SDK. `basic.py` goes through the extension. The build script invokes the selected Python's pybind11 and clang++ directly. No Torch, model download, CUDA toolkit, CANN, Metal toolchain or AOT build is required. Set `USE_OS_COREAI=1` before importing Core AI and leave `USE_LOCAL_COREAI` unset. The packaged runtime does not support device preferences in the tested release. Python version, system framework and SDK can all change the result.
+The two smoke commands check the standalone SDK. `basic.py` goes through the extension. The build script uses the selected Python's pybind11, clang++ and the macOS 27 SDK's Swift compiler. Rebuild the extension after updating, as it now includes a small Swift cache bridge. No Torch, model download, CUDA toolkit, CANN, Metal toolchain or AOT build is required. Set `USE_OS_COREAI=1` before importing Core AI and leave `USE_LOCAL_COREAI` unset. The packaged runtime does not support device preferences in the tested release. Python version, system framework and SDK can all change the result.
 
 ## API and ownership
 
@@ -63,6 +63,8 @@ CUDA and Ascend merge defaults, hash effective options and source, reuse a kerne
 
 The immutable graph directory contains a serialized `model.aimodel`, metadata, integrity digests and DeepJIT's commit marker. Authoring produces bytecode and load requests device specialization. Apple's own on-disk specialization cache is separate. A cold DeepJIT entry does not imply a cold OS cache. The existing directory rename arbitrates concurrent publication. An advisory lock on the marker serializes SDK load for the same entry because concurrent first opens raced on macOS 27.0.1. Inference is outside the lock. A corrupt asset or manifest fails verification. Use a fresh cache root to rebuild without deleting shared data. Keep roots trusted. Checksums diagnose corruption, they do not authenticate a writable cache. No Python or pickle is read from the cache.
 
+If the OS opens a verified asset but fails to resolve an ANE function with `Foundation._GenericObjCError`, DeepJIT holds the entry lock, invalidates just that source's preferred-ANE specialization through [AIModelCache](../../csrc/coreai_cache.swift), and opens the same graph with the same options once more. A successful repair emits a diagnostic and sets `kernel.recovered`. This is independent of the graph cache origin. The immutable DeepJIT entry and other device specializations stay intact. Other errors propagate. Launches are never retried, as a call may have mutated state.
+
 For an embedding example see [csrc/coreai.cpp](../../csrc/coreai.cpp). The only shared platform change is the Darwin `dladdr` fallback for backtraces in [exception.hpp](../../include/deep_jit/utils/exception.hpp). CUDA and Ascend retain their original DWFL path. The Core AI backend requires a live Python host, the package on the import path and GIL support.
 
 ## Calibration and independent evaluation
@@ -87,6 +89,8 @@ For a single command, `python -m examples.coreai.benchmark all --out "$R"` calib
 Plans rank per-round means by latency, chip energy or their product, then take the median. A gain under 3% or overlapping ranges against the stable baseline retains that baseline. For decoder plans the model estimates prefill plus expected steps times isolated decode, then uses separately timed complete requests for the decision. Calibration uses seed 71. Evaluation reloads plans and replays the selected and forced candidates with seed 907. Identical choices share one measurement per phase. Plans contain the predictions and measured scores. No plan means an explicitly uncalibrated baseline. Missing power can trigger an explicit latency fallback. The sample calibrates 1 and 16 steps. Other counts in 1–16 can execute with the baseline until a matching plan is supplied. There is no state migration.
 
 ### Measurements and limitations
+
+Version 2 of the policy also checks whether two decoder energy rankings disagree across matched full-request rounds. For the decision rule and a focused rerun see [specialization recovery and energy routing](DESIGN.md#specialization-recovery-and-energy-routing). Old plan files are preserved for offline audit. Recalibrate before using the new policy. The graph cache format is unchanged.
 
 Each worker checks FP16 outputs against a token-major NumPy FP32 oracle with the quantized weights, using relative L2 below 0.005. For causal inference, one triangular reference over prompt and all distinct future vectors gives every prefix result. The driver validates two interleaved sessions, reset, prompt replacement, bad requests and every generated token. It warms for at least 450 ms and 12 calls, times at least two seconds per window and rotates order over three rounds. Each call waits for completion. The full baseline recomputes a causal, padded length L+16, including future masked slots, and extracts the current output. Decode-only windows rewind logical length and mask all stale slots before reuse. Complete requests include fresh state, input binding, prefill and each decode.
 
