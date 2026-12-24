@@ -64,8 +64,12 @@ async def worker(case, seed):
 
             expected = [x*x+query for query in queries]
         else:
-            k, _ = await j.compile(graph("twice", dims))
-            mode = "descriptor" if case == "descriptor" else "bytes"
+            layout = dict(allocation="IOSurface", alignments=[1, 1, 1, 32, 1], interleave=[1, 1, 1, 1])
+            constrained = case.startswith("constrained")
+            constraints = {"main": {"x": layout}} if constrained else None
+            k, _ = await j.compile(graph("twice", dims, constraints=constraints))
+            modes = ("descriptor", "io_surface", "metal")
+            mode = case if case in modes else "io_surface" if case == "constrained_io" else "bytes"
             if case == "continuous":
                 x = np.ascontiguousarray(x)
             t = time.perf_counter()
@@ -90,11 +94,11 @@ async def worker(case, seed):
     return dict(**row, **meta, exact="relative_l2" not in meta, process_peak_rss_bytes=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
 
 
-def run(out, cases):
+def run(out, cases, name="boundaries"):
     out.mkdir(exist_ok=True, parents=True)
     with exclusive():
         data = dict(environment=environment(), rows=[], failures=[], complete=False)
-        path, raw = out / "boundaries.json", out / "boundaries.jsonl"
+        path, raw = out / (name + ".json"), out / (name + ".jsonl")
         with monitor(raw):
             for seed in (71, 907):
                 for i in range(3):
@@ -132,11 +136,14 @@ def run(out, cases):
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--out", type=Path)
+    p.add_argument("--backings", action="store_true", help="compare storage and hardware constraints")
     p.add_argument("--worker")
     p.add_argument("--seed", type=int)
     args = p.parse_args()
     if args.worker:
         print(json.dumps(asyncio.run(worker(args.worker, args.seed))))
+    elif args.out and args.backings:
+        run(args.out, ["strided", "io_surface", "metal", "constrained", "constrained_io"], "backings")
     elif args.out:
         run(args.out, ["continuous", "strided", "resident", "descriptor", "recompute", "reuse",
                        "mutable", "frozen"])

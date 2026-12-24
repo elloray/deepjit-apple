@@ -51,6 +51,7 @@ for flag in "$@"; do
     if [ "$flag" = "--ablate" ]; then
         python -m examples.coreai.probes "$out/probes.json"
         python -m examples.coreai.boundaries --out "$out"
+        python -m examples.coreai.boundaries --out "$out" --backings
         break
     fi
 done
