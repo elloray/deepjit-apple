@@ -1,0 +1,105 @@
+"""One session owns one model preference and one prompt's mutable buffers."""
+import asyncio
+
+from coreai import runtime as rt
+import numpy as np
+
+from .graphs import capacity, shape
+
+
+def validate(x, length):
+    if not isinstance(x, np.ndarray) or x.shape != shape(length) or x.dtype != np.float16:
+        raise ValueError(f"expected FP16 {shape(length)}")
+
+
+def controls(n, kind):
+    cap = capacity(n)
+    out = []
+    for pos in range(n, n + 16):
+        mask = np.zeros((1, cap + 1, 1), np.float16)
+        mask[:, pos:cap] = -1e4
+        args = dict(mask=rt.NDArray(mask))
+        if kind == "slice":
+            args.update(start=rt.NDArray(np.int32([0, 0, 0, pos])),
+                        end=rt.NDArray(np.int32([1, 1536, 1, pos+1])))
+        else:
+            slot = np.zeros((1, 1, 1, cap), np.float16)
+            slot[..., pos] = 1
+            args["slot"] = rt.NDArray(slot)
+        out.append(args)
+    return out
+
+
+class Decoder:
+    def __init__(self, jit, kernel, n, kind):
+        if kind == "slice" and kernel.device != "gpu":
+            raise ValueError("dynamic native slice_update only tested with GPU preference")
+        self.jit, self.kernel, self.n, self.kind = jit, kernel, n, kind
+        self.controls = controls(n, kind) if kind != "full" else None
+
+    def session(self):
+        return Session(self)
+
+
+class Session:
+    def __init__(self, decoder):
+        self.model = decoder
+        self.lock = asyncio.Lock()
+        self.reset()
+
+    def reset(self):
+        if self.lock.locked():
+            raise RuntimeError("session in use")
+        self.position = None
+        self.history = self.kv = None
+
+    async def prefill(self, prompt):
+        m = self.model
+        validate(prompt, m.n)
+        async with self.lock:
+            self.position = None
+            if m.kind == "full":
+                self.history = np.zeros(shape(m.n+16), np.float16)
+                self.history[..., :m.n] = prompt
+            else:
+                self.kv = rt.NDArray(np.zeros((1, 1536, 1, capacity(m.n)), np.float16))
+            result = await self._call("prefill", {"x": prompt})
+            self.position = 0
+            return result
+
+    async def _call(self, entry, args):
+        state = None
+        if self.model.kind == "explicit":
+            args["kv"] = self.kv
+        elif self.kv is not None:
+            state = {"kv": self.kv}
+        out = await self.model.jit.launch(self.model.kernel, args, entry=entry, state=state)
+        if self.model.kind == "explicit":
+            self.kv = out["next_kv"]
+        return out["y"]
+
+    async def decode(self, token):
+        validate(token, 1)
+        async with self.lock:
+            i = self.position
+            if i is None or i >= 16:
+                raise ValueError("prefill required or decode limit reached")
+            # A failed or cancelled write invalidates this session.
+            self.position = None
+            if self.model.kind == "full":
+                p = self.model.n + i
+                self.history[..., p:p+1] = token
+                y = await self._call("decode", {"x": self.history})
+                y = y.numpy()[..., p:p+1].copy()
+            else:
+                y = await self._call("decode", dict(x=token, **self.model.controls[i]))
+            self.position = i + 1
+            return y
+
+    async def request(self, prompt, tokens):
+        if not 1 <= len(tokens) <= 16:
+            raise ValueError("expected 1 to 16 decode steps")
+        await self.prefill(prompt)
+        for token in tokens:
+            y = await self.decode(token)
+        return y

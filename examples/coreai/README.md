@@ -1,0 +1,95 @@
+# Apple Core AI graph backend
+
+The optional [extension](../../csrc/coreai.cpp) hosts `deep_jit::Runtime<deep_jit::CoreAI>` in CPython. It accepts builders for general tensor graphs. The Transformer is a workload under this directory. The regular CUDA and Ascend builds do not import the SDK or include this header.
+
+## Reproduce from the repository root
+
+For an isolated end-to-end run, put uv and optionally macmon on PATH, then run
+`D=/absolute/path/to/build-area examples/coreai/run.sh`. It creates a new run directory and prints the final report path. Append `--encoder 256 --decoder 32` to limit the benchmark to two lengths.
+
+Use an Apple silicon Mac with macOS 27 or later, an SDK with C++20 and Python 3.12. The commands below assume a POSIX shell and a writable volume. Substitute an absolute directory on a volume with several GB free. Run them in a dedicated shell so other projects retain their environment.
+
+```sh
+export D="$PWD/build/apple"
+mkdir -p "$D/build" "$D/tmp" "$D/home/Library/Caches"
+export UV_CACHE_DIR="$D/uv-cache" TMPDIR="$D/tmp" CLANG_MODULE_CACHE_PATH="$D/modules"
+uv venv --python 3.12 "$D/venv"
+. "$D/venv/bin/activate"
+uv pip install coreai-core==1.0.0 numpy==2.5.5 pybind11==3.1.0 pytest==9.2.0
+examples/coreai/build.sh "$D/build"
+export PYTHONPATH="$PWD:$D/build" COREAI_JIT_CACHE_DIR="$D/cache"
+export USE_OS_COREAI=1
+# Optional isolation of Apple's own specialization cache for these processes.
+export HOME="$D/home" CFFIXED_USER_HOME="$D/home"
+python examples/coreai/smoke.py save "$D/hello.aimodel"
+python examples/coreai/smoke.py run "$D/hello.aimodel"
+python examples/coreai/basic.py
+DEEPJIT_COREAI_TEST_DEVICE=1 python -m pytest -q tests/coreai tests/test_executor.py
+```
+
+The two smoke commands check the standalone SDK. `basic.py` goes through the extension. The build script invokes the selected Python's pybind11 and clang++ directly. No Torch, model download, CUDA toolkit, CANN, Metal toolchain or AOT build is required. Set `USE_OS_COREAI=1` before importing Core AI and leave `USE_LOCAL_COREAI` unset. The packaged runtime does not support device preferences in the tested release. Python version, system framework and SDK can all change the result.
+
+## API and ownership
+
+```python
+import asyncio
+import numpy as np
+from deep_jit.coreai import Runtime
+from examples.coreai.basic import graph
+
+async def run():
+    jit = Runtime(device="gpu", extra_signature="app-v1")
+    g = graph(n=4, bias=2)
+    directory, origin = await jit.compile_without_load(g)
+    explicit = await jit.load(directory)
+    kernel, source = await jit.compile(g)
+    for k in (explicit, kernel):
+        out = await jit.launch(k, {"x": np.arange(4, dtype=np.float32)}, entry="main")
+        print(source, out["y"].numpy())
+
+asyncio.run(run())
+```
+
+* Construct a `Graph(id, builder, dependencies, inputs, entries, weights)`. Supply a stable graph ID, a version or content digest for **every** builder dependency, named input specs including layout, dtype and allowed shapes, and an entry-to-state-schema mapping. An empty state mapping denotes a stateless function. Include output or other semantic constraints in the spec or dependency signature. Builders must be deterministic functions of the supplied values. A changed Python closure requires a changed dependency signature.
+* `builder(spec, weights, flags)` receives the decoded descriptor, read-only C-contiguous snapshots and effective JSON graph options. It must return an `ai.Module` or `ai.AIProgram`. Write actual `Annotated` types for the decorator. Cache hits need no builder code. A full input snapshot and SHA-256 per weight protect against same-shape changes. Compile once per setup, outside the inference loop.
+* `compile` returns a loaded Kernel and `build`, `disk` or `memory`. `compile_without_load` returns the committed directory and its source. `load` opens a committed directory explicitly and resolves each named function. A dry-run compile returns `(None, "queued")` and uses DeepJIT's normal precompiler semantics. Release the runtime before interpreter shutdown to drain jobs. A failed dry-run queue exits with failure as in the other backends.
+* `launch` returns an awaitable. NumPy inputs are bound as SDK NDArrays, existing NDArrays pass through, and `state=` takes a request-owned dictionary of NDArrays. The coroutine holds the model, function and bindings through completion. Keep input backing storage alive and unchanged through the await. Outputs are SDK objects. Await all pending work before releasing session state, then kernels and the runtime. Never issue concurrent writes to the same state or use it with a different specialization. The sample decoder serializes entry calls and invalidates a failed write. Use one session per request.
+* Python dispatches compilation and load to worker threads. A per-runtime mutex protects the single-producer precompiler and unsynchronized C++ memory cache. DeepJIT releases the GIL for disk operations. The backend reacquires it for SDK work and Python reference destruction. Load uses a worker event loop, inference uses the caller's loop. The interpreter stays in-process. SDK errors propagate through pybind11 or the awaited call. Experimental candidates run in separate processes because a native abort cannot be caught by Python.
+* The prefix defaults to `COREAI`. `COREAI_JIT_CACHE_DIR`, `_JIT_DEBUG`, `_JIT_DRY_RUN`, `_JIT_COMPILE_THREADS`, `_JIT_DEVICE`, `_JIT_ENTRY` and `_JIT_GRAPH_OPTIONS` follow the normal Env lookup with `DJ_` fallback. Per-call `options=` replaces the graph-options JSON object. `extra_meta` records JSON diagnostics without changing the key. Use `extra_signature` for application dependencies. Device is fixed per Runtime. `auto` without a Router means the SDK default.
+
+### Backend contract
+
+CUDA and Ascend merge defaults, hash effective options and source, reuse a kernel in `MemCache`, or build inside a `DiskCacheEntry`, commit and load. Launch forwards effective options to the Kernel. The [CoreAI header](../../include/deep_jit/backend/coreai/backend.hpp) follows that same path. The source is single-line canonical JSON. The existing parser hashes all bytes before scanning includes. The compiler hash includes the runtime binding, coreai-core, NumPy, OS build, architecture, bridge revision and SDK version.
+
+The immutable graph directory contains a serialized `model.aimodel`, metadata, integrity digests and DeepJIT's commit marker. Authoring produces bytecode and load requests device specialization. Apple's own on-disk specialization cache is separate. A cold DeepJIT entry does not imply a cold OS cache. The existing directory rename arbitrates concurrent publication. An advisory lock on the marker serializes SDK load for the same entry because concurrent first opens raced on macOS 27.0.1. Inference is outside the lock. A corrupt asset or manifest fails verification. Use a fresh cache root to rebuild without deleting shared data. Keep roots trusted. Checksums diagnose corruption, they do not authenticate a writable cache. No Python or pickle is read from the cache.
+
+For an embedding example see [csrc/coreai.cpp](../../csrc/coreai.cpp). The only shared platform change is the Darwin `dladdr` fallback for backtraces in [exception.hpp](../../include/deep_jit/utils/exception.hpp). CUDA and Ascend retain their original DWFL path. The Core AI backend requires a live Python host, the package on the import path and GIL support.
+
+## Calibration and independent evaluation
+
+For energy measurements put [macmon 0.12.3](https://github.com/vladkens/macmon/releases/tag/v0.12.3) on PATH. The power monitor is optional. Do not mix outputs from different machines or runs in one results directory.
+
+```sh
+R="$D/build/results"
+python -m examples.coreai.lifecycle "$R"
+python -m examples.coreai.layouts "$R" 32
+python -m examples.coreai.benchmark calibrate --out "$R"
+python -m examples.coreai.benchmark evaluate --out "$R"
+python -m examples.coreai.report "$R"
+python -m examples.coreai.route encoder 256 --goal energy --out "$R"
+python -m examples.coreai.route decoder 32 --steps 16 --device auto --out "$R"
+```
+
+For a single command, `python -m examples.coreai.benchmark all --out "$R"` calibrates and evaluates each length. Add `--encoder 256 --decoder 32` for a smaller matrix. An empty length list skips that workload. Mode `validate` runs only the numerical checks. The default matrix covers encoder 256, 512, 1024, 2048 and 4096 and decoder 32, 64, 128, 256, 1024 and 2048. Each length takes the shared exclusive lock at `/tmp/ane-optimization-benchmark.lock`. Allow time for other jobs in the queue. Rerun a single interrupted group with the same length filters. The controller checks free space, records failures and imposes a 150 s worker timeout, adjustable with `--timeout`.
+
+[Router](../../deep_jit/coreai/routing.py) is SDK-independent until compilation. Supply an ordered list of `gpu/name` or `ane/name` IDs with a safe baseline first. Use a context containing the toolchain, hardware, power source, candidate revision, model digest, length, phase and step count as in [benchmark.py](benchmark.py). The plan filename hashes this context and the candidate list. Keep the Router to reuse per-device Runtimes. `Router.compile(factory, goal=..., device=...)` returns a Choice, Runtime, Kernel and cache source. A factory maps a variant to a Graph and its options. Resolve once before creating state. A forced device never selects a different preference. The OS may still fall back internally.
+
+Plans rank per-round means by latency, chip energy or their product, then take the median. A gain under 3% or overlapping ranges against the stable baseline retains that baseline. For decoder plans the model estimates prefill plus expected steps times isolated decode, then uses separately timed complete requests for the decision. Calibration uses seed 71. Evaluation reloads plans and replays the selected and forced candidates with seed 907. Identical choices share one measurement per phase. Plans contain the predictions and measured scores. No plan means an explicitly uncalibrated baseline. Missing power can trigger an explicit latency fallback. The sample calibrates 1 and 16 steps. Other counts in 1–16 can execute with the baseline until a matching plan is supplied. There is no state migration.
+
+### Measurements and limitations
+
+Each worker checks FP16 outputs against a token-major NumPy FP32 oracle with the quantized weights, using relative L2 below 0.005. For causal inference, one triangular reference over prompt and all distinct future vectors gives every prefix result. The driver validates two interleaved sessions, reset, prompt replacement, bad requests and every generated token. It warms for at least 450 ms and 12 calls, times at least two seconds per window and rotates order over three rounds. Each call waits for completion. The full baseline recomputes a causal, padded length L+16, including future masked slots, and extracts the current output. Decode-only windows rewind logical length and mask all stale slots before reuse. Complete requests include fresh state, input binding, prefill and each decode.
+
+The report audits each raw `macmon pipe -i 100` JSONL against wall-clock timestamps, discards 300 ms at the start and 100 ms at the end and requires ten valid samples. Chip watts times mean ms gives mJ per call. Medians of energy and EDP use paired values from the same round. System power includes background processes. No idle subtraction, dispatch counts, ANE utilization percentages or physical byte estimates are inferred. Machine load averages and power supply are recorded. Measurements describe one layer.
+
+Open `index.html` offline. `summary.csv` and `summary.json` contain medians, ranges, rates and minimum sample counts. The per-group JSON contains windows, errors, route choices, environment and failures. Raw JSONL, `plans/`, `failures.json`, `environment.json`, `layouts.json` and `lifecycle.json` support independent review. With Playwright installed and a Chromium binary available, run `CHROMIUM=/path/to/chromium python tests/coreai/check_report.py "$R/index.html"` to test the controls offline. See [design evidence](DESIGN.md) and [local results](RESULTS.zh.md).
