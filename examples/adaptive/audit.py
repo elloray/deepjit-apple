@@ -13,12 +13,13 @@ import sys
 from examples.coreai.report import audit_plans, summary as recompute
 
 
-OPT = "4022f2c87f40f3c2fe0c5f9d48e16d828d42a1ff"
+OPT = "c5ce05b4a608a918e687ce49fcae506c89f248f7"
 
 
 def replay(verified):
     sources = {}
     groups = defaultdict(list)
+    loads = defaultdict(list)
 
     def committed(path):
         data = subprocess.check_output(["git", "show", f"{OPT}:examples/coreai/measurements/{path}"])
@@ -32,10 +33,18 @@ def replay(verified):
             raise ValueError(f"invalid window in {series}")
         key = (series, row["phase"], row["candidate"])
         groups[key].append((int(row["round"]), ms, mj))
+        if row.get("load_ms"):
+            load_ms = float(row["load_ms"])
+            if not 0 < load_ms < math.inf:
+                raise ValueError(f"invalid load in {series}")
+            loads[key].append(load_ms)
 
     windows = committed("m4-20261224/windows.csv")
     for row in windows:
         record(row["series"] + "/" + row["group"], row)
+    isolated = committed("m4-long-20261224/windows.csv")
+    for row in isolated:
+        record("isolated/" + row["group"], row)
     initial = committed("m4-long-20261224/initial.csv")
     affected = {}
     for preference in ("gpu", "ane"):
@@ -76,11 +85,12 @@ def replay(verified):
         if key in summary and summary[key] != pair:
             raise ValueError(f"median mismatch for {key}")
         if "evaluate" in key[0] and key[1] in ("request16", "encode"):
-            results["/".join(key)] = dict(ms=pair[0], chip_mj=pair[1])
+            results["/".join(key)] = dict(ms=pair[0], chip_mj=pair[1],
+                                           load_ms=median(loads[key]) if len(loads[key]) == 3 else None)
     if raw_groups != len(summary):
         raise ValueError("raw power window coverage mismatch")
     return dict(optimization_commit=OPT, sha256=sources, optimization_windows=len(windows),
-                raw_power_groups=raw_groups, replayed_plans=audit_plans(verified, runs),
+                isolated_windows=len(isolated), raw_power_groups=raw_groups, replayed_plans=audit_plans(verified, runs),
                 long_context_initial=affected, verified_groups=len(summary),
                 total_windows=sum(map(len, groups.values())), evaluation_medians=results)
 
