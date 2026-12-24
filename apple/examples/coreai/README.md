@@ -5,7 +5,7 @@ The optional [extension](../../csrc/coreai.cpp) hosts `deep_jit::Runtime<deep_ji
 ## Reproduce from the repository root
 
 For an isolated end-to-end run, put uv and optionally macmon on PATH, then run
-`D=/absolute/path/to/build-area examples/coreai/run.sh`. It creates a new run directory and prints the final report path. Append `--encoder 256 --decoder 32` to limit the benchmark to two lengths. Set `DEEPJIT_COREAI_VENV` to an existing compatible virtual environment for read-only reuse. `--check-only` runs the smoke and integration tests without the benchmark. See [the optimization experiments](OPTIMIZATIONS.zh.md) for the opt-in matrix.
+`D=/absolute/path/to/build-area apple/examples/coreai/run.sh`. It creates a new run directory and prints the final report path. Append `--encoder 256 --decoder 32` to limit the benchmark to two lengths. Set `DEEPJIT_COREAI_VENV` to an existing compatible virtual environment for read-only reuse. `--check-only` runs the smoke and integration tests without the benchmark. See [the optimization experiments](OPTIMIZATIONS.zh.md) for the opt-in matrix.
 
 Use an Apple silicon Mac with macOS 27 or later, an SDK with C++20 and Python 3.12. The commands below assume a POSIX shell and a writable volume. Substitute an absolute directory on a volume with several GB free. Run them in a dedicated shell so other projects retain their environment.
 
@@ -16,15 +16,15 @@ export UV_CACHE_DIR="$D/uv-cache" TMPDIR="$D/tmp" CLANG_MODULE_CACHE_PATH="$D/mo
 uv venv --python 3.12 "$D/venv"
 . "$D/venv/bin/activate"
 uv pip install coreai-core==1.0.0 numpy==2.5.5 pybind11==3.1.0 pytest==9.2.0
-examples/coreai/build.sh "$D/build"
+apple/examples/coreai/build.sh "$D/build"
 export PYTHONPATH="$PWD:$D/build" COREAI_JIT_CACHE_DIR="$D/cache"
 export USE_OS_COREAI=1
 # Optional isolation of Apple's own specialization cache for these processes.
 export HOME="$D/home" CFFIXED_USER_HOME="$D/home"
-python examples/coreai/smoke.py save "$D/hello.aimodel"
-python examples/coreai/smoke.py run "$D/hello.aimodel"
-python examples/coreai/basic.py
-DEEPJIT_COREAI_TEST_DEVICE=1 python -m pytest -q tests/coreai tests/test_executor.py
+python apple/examples/coreai/smoke.py save "$D/hello.aimodel"
+python apple/examples/coreai/smoke.py run "$D/hello.aimodel"
+python apple/examples/coreai/basic.py
+DEEPJIT_COREAI_TEST_DEVICE=1 python -m pytest -q apple/tests/coreai tests/test_executor.py
 ```
 
 The two smoke commands check the standalone SDK. `basic.py` goes through the extension. The build script uses the selected Python's pybind11, clang++ and the macOS 27 SDK's Swift compiler. Rebuild the extension after updating, as it now includes a small Swift cache bridge. No Torch, model download, CUDA toolkit, CANN, Metal toolchain or AOT build is required. Set `USE_OS_COREAI=1` before importing Core AI and leave `USE_LOCAL_COREAI` unset. The packaged runtime does not support device preferences in the tested release. Python version, system framework and SDK can all change the result.
@@ -72,7 +72,7 @@ asyncio.run(run())
 
 ### Backend contract
 
-CUDA and Ascend merge defaults, hash effective options and source, reuse a kernel in `MemCache`, or build inside a `DiskCacheEntry`, commit and load. Launch forwards effective options to the Kernel. The [CoreAI header](../../include/deep_jit/backend/coreai/backend.hpp) follows that same path. The source is single-line canonical JSON. The existing parser hashes all bytes before scanning includes. The compiler hash includes the runtime binding, coreai-core, NumPy, OS build, architecture, bridge revision and SDK version.
+CUDA and Ascend merge defaults, hash effective options and source, reuse a kernel in `MemCache`, or build inside a `DiskCacheEntry`, commit and load. Launch forwards effective options to the Kernel. The [CoreAI header](../../../include/deep_jit/backend/coreai/backend.hpp) follows that same path. The source is single-line canonical JSON. The existing parser hashes all bytes before scanning includes. The compiler hash includes the runtime binding, coreai-core, NumPy, OS build, architecture, bridge revision and SDK version.
 
 The immutable graph directory contains a serialized `model.aimodel`, metadata, integrity digests and DeepJIT's commit marker. Authoring produces bytecode and load requests device specialization. Apple's own on-disk specialization cache is separate. A cold DeepJIT entry does not imply a cold OS cache. The existing directory rename arbitrates concurrent publication. An advisory lock on the marker serializes SDK load for the same entry because concurrent first opens raced on macOS 27.0.1. Inference is outside the lock. A corrupt asset or manifest fails verification. Use a fresh cache root to rebuild without deleting shared data. Keep roots trusted. Checksums diagnose corruption, they do not authenticate a writable cache. No Python or pickle is read from the cache.
 
@@ -80,7 +80,7 @@ Recovery is off by default. Choose at most one method per Runtime. To allow targ
 
 With targeted eviction enabled, if the OS opens a verified asset but fails to resolve an ANE function with `Foundation._GenericObjCError`, DeepJIT holds the entry lock, invalidates just that source's preferred-ANE specialization through [AIModelCache](../../csrc/coreai_cache.swift), and opens the same graph with the same options once more. A successful repair emits a diagnostic and sets `kernel.recovered`. This is independent of the graph cache origin. The immutable DeepJIT entry and other device specializations stay intact. Other errors propagate. Launches are never retried, as a call may have mutated state.
 
-For an embedding example see [csrc/coreai.cpp](../../csrc/coreai.cpp). The only shared platform change is the Darwin `dladdr` fallback for backtraces in [exception.hpp](../../include/deep_jit/utils/exception.hpp). CUDA and Ascend retain their original DWFL path. The Core AI backend requires a live Python host, the package on the import path and GIL support.
+For an embedding example see [apple/csrc/coreai.cpp](../../csrc/coreai.cpp). The only shared platform change is the Darwin `dladdr` fallback for backtraces in [exception.hpp](../../../include/deep_jit/utils/exception.hpp). CUDA and Ascend retain their original DWFL path. The Core AI backend requires a live Python host, the package on the import path and GIL support.
 
 ## Calibration and independent evaluation
 
@@ -111,4 +111,4 @@ Each worker checks FP16 outputs against a token-major NumPy FP32 oracle with the
 
 The report audits each raw `macmon pipe -i 100` JSONL against wall-clock timestamps, discards 300 ms at the start and 100 ms at the end and requires ten valid samples. Chip watts times mean ms gives mJ per call. Medians of energy and EDP use paired values from the same round. System power includes background processes. No idle subtraction, dispatch counts, ANE utilization percentages or physical byte estimates are inferred. Machine load averages and power supply are recorded. Measurements describe one layer.
 
-Open `index.html` offline. `summary.csv` and `summary.json` contain medians, ranges, rates and minimum sample counts. The per-group JSON contains windows, errors, route choices, environment and failures. Raw JSONL, `plans/`, `failures.json`, `environment.json`, `layouts.json` and `lifecycle.json` support independent review. With Playwright installed and a Chromium binary available, run `CHROMIUM=/path/to/chromium python tests/coreai/check_report.py "$R/index.html"` to test the controls offline. See [design evidence](DESIGN.md) and [local results](RESULTS.zh.md).
+Open `index.html` offline. `summary.csv` and `summary.json` contain medians, ranges, rates and minimum sample counts. The per-group JSON contains windows, errors, route choices, environment and failures. Raw JSONL, `plans/`, `failures.json`, `environment.json`, `layouts.json` and `lifecycle.json` support independent review. With Playwright installed and a Chromium binary available, run `CHROMIUM=/path/to/chromium python apple/tests/coreai/check_report.py "$R/index.html"` to test the controls offline. See [design evidence](DESIGN.md) and [local results](RESULTS.zh.md).

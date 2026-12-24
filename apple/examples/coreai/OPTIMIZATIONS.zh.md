@@ -1,6 +1,6 @@
 # Core AI 图后端的五组消融
 
-本分支从 `f8cd3b9` 分出。通用的布局、分块、缓存、设备选择与请求复用位于 `deep_jit/coreai`。样例层的权重、头数、序列长度、缓存控制与验证在 `examples/coreai`。新候选需要显式启用。没有替换模型、重训或引入量化。
+本分支从 `f8cd3b9` 分出。通用的布局、分块、缓存、设备选择与请求复用位于 `apple/deep_jit/coreai`。样例层的权重、头数、序列长度、缓存控制与验证在 `apple/examples/coreai`。新候选需要显式启用。没有替换模型、重训或引入量化。
 
 ## 复现
 
@@ -10,8 +10,8 @@
 export D=/absolute/path/to/isolated/build-area
 export DEEPJIT_COREAI_VENV=/absolute/path/to/prepared/venv
 export VECLIB_MAXIMUM_THREADS=1
-examples/coreai/run.sh --check-only
-examples/coreai/run.sh --ablate --encoder 513 --decoder 33
+apple/examples/coreai/run.sh --check-only
+apple/examples/coreai/run.sh --ablate --encoder 513 --decoder 33
 ```
 
 如需逐项复核，在 [README](README.md) 的独立构建环境中进入仓库根目录，设置对应的 `PYTHONPATH`、`USE_OS_COREAI`、`COREAI_JIT_CACHE_DIR`、临时目录、HOME 及缓存目录。下面的 `R` 应是新目录。直接执行内部 worker 会跳过排他锁。

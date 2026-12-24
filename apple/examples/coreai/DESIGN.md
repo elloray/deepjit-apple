@@ -24,9 +24,9 @@ During bring-up on this host the first version ignored the state argument during
 
 ## Review checklist
 
-* `tests/coreai/test_runtime.py` exercises both compile paths, explicit load, memory identity, concurrent thread/process first use, dry-run draining, environment overrides, signatures, different weights, corruption, failed builds and disk reuse with no callable.
-* `tests/coreai/test_routing.py` covers paired EDP, incomplete measurements, rejection, reload, stale plans, noisy ranges, request confirmation and missing power.
-* `tests/coreai/test_workloads.py` exercises isolated workers on the device. `tests/coreai/check_report.py` optionally exercises generated pages with Playwright and an offline Chromium instance.
+* `apple/tests/coreai/test_runtime.py` exercises both compile paths, explicit load, memory identity, concurrent thread/process first use, dry-run draining, environment overrides, signatures, different weights, corruption, failed builds and disk reuse with no callable.
+* `apple/tests/coreai/test_routing.py` covers paired EDP, incomplete measurements, rejection, reload, stale plans, noisy ranges, request confirmation and missing power.
+* `apple/tests/coreai/test_workloads.py` exercises isolated workers on the device. `apple/tests/coreai/check_report.py` optionally exercises generated pages with Playwright and an offline Chromium instance.
 * A plan may lose on a different input or under different background load. Evaluation does not overwrite calibration. Treat missing data or failed candidates as unqualified. The controller prioritizes preserving raw evidence over hiding regressions.
 
 ## Specialization recovery and energy routing

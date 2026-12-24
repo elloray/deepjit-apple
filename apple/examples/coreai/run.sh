@@ -1,7 +1,8 @@
 #!/bin/sh
 # A private run directory keeps all generated assets and caches out of the repo.
 set -eu
-cd "$(dirname "$0")/../.."
+# Resolve the examples/coreai compatibility link before walking up to the repository.
+CDPATH= cd -P "$(dirname "$0")/../../.."
 parent=${D:-"$PWD/build/coreai"}
 mkdir -p "$parent"
 D=$(mktemp -d "$parent/run.XXXXXXXX")
@@ -27,17 +28,17 @@ import subprocess
 import sys
 from examples.coreai.power import exclusive
 with exclusive():
-    subprocess.run(["examples/coreai/build.sh", os.path.join(os.environ["D"], "build")], check=True)
+    subprocess.run(["apple/examples/coreai/build.sh", os.path.join(os.environ["D"], "build")], check=True)
     dest = os.path.join(os.environ["D"], "hello.aimodel")
     for mode in ("save", "run"):
-        subprocess.run([sys.executable, "examples/coreai/smoke.py", mode, dest], check=True)
-    subprocess.run([sys.executable, "examples/coreai/basic.py"], check=True)
+        subprocess.run([sys.executable, "apple/examples/coreai/smoke.py", mode, dest], check=True)
+    subprocess.run([sys.executable, "apple/examples/coreai/basic.py"], check=True)
     # The workload tests take this lock themselves.
     subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
-                    "--ignore=tests/coreai/test_workloads.py", "tests/coreai", "tests/test_executor.py"],
+                    "--ignore=apple/tests/coreai/test_workloads.py", "apple/tests/coreai", "tests/test_executor.py"],
                    check=True)
 CHECKS
-DEEPJIT_COREAI_TEST_DEVICE=1 python -m pytest -q -p no:cacheprovider tests/coreai/test_workloads.py
+DEEPJIT_COREAI_TEST_DEVICE=1 python -m pytest -q -p no:cacheprovider apple/tests/coreai/test_workloads.py
 if [ "${1:-}" = "--check-only" ]; then
     exit 0
 fi
