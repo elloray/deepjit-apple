@@ -32,7 +32,7 @@ footer{padding-top:22px}b{color:#04766a}p{margin:5px 0}#chart{overflow:auto}#con
 <div id="chart"><div id="bars"></div></div>
 <h2 id="heading">Three-round medians</h2>
 <section><table><thead id="head"></thead><tbody id="results"></tbody></table></section>
-<footer>Bars show the chosen cost with its three-round range. Lower is better. Δ is relative to the selected baseline. Rates and energy use tokens for encode, prefill and decode, requests for end-to-end runs. Power is system telemetry with no idle subtraction. Preferences do not prove operator placement.</footer>
+<footer>Bars show the chosen cost with its three-round range. Lower is better. Δ is relative to the selected baseline. Rates and energy use tokens for encode, prefill and decode, requests for end-to-end runs. Power is system telemetry with no idle subtraction. Preferences do not prove operator placement. First time is for the initial launch (prefill for requests). Peak RSS includes the worker and any numerical checks.</footer>
 <details><summary>Raw windows, per-step errors, decisions and failures</summary><pre id="details"></pre></details>
 </main>
 <script>
@@ -67,6 +67,7 @@ function display(){
  $("bars").replaceChildren();$("results").replaceChildren();$("head").replaceChildren();
  const header=document.createElement("tr");$("head").append(header);
  const columns=["Candidate","Δ","Mean ms","P95 ms","Units/s","Chip W","CPU W","GPU W","ANE W","mJ/unit","Max L2","Cache"];
+ if(run.context.ablate)columns.push("Load ms","First ms","Host peak MiB");
  if(!rows.length) columns.splice(1,columns.length-1,"Max L2");
  for(const c of columns)cell(header,"th",c);
  const max=Math.max(...rows.map(r=>r[metric]||0));
@@ -77,6 +78,10 @@ function display(){
   const delta=v!=null&&base?format(100*(v/base-1),1)+"%":"—";
   for(const column of [r.candidate,delta,format(r.ms),format(r.p95),format(r.per_second,1),format(r.chip_w),format(r.cpu_w),
    format(r.gpu_w),format(r.ane_w),format(r.mj_per_unit),format(r.max_error,6),r.cache])cell(tr,"td",column);
+  if(run.context.ablate){
+    const first=r.first_ms??(r.phase==="decode"?r.first_decode_ms:r.first_prefill_ms);
+    for(const n of [r.load_ms,first,r.process_peak_rss_bytes/1048576])cell(tr,"td",format(n));
+  }
   const bar=document.createElement("div");bar.className="bar";const inner=document.createElement("i");
   inner.style.width=(v&&max?100*v/max:0)+"%";bar.append(inner);
   $("bars").append(r.candidate,bar,v==null?"Unavailable":format(v)+unit+"  ["+format(r[metric+"_low"])+", "+format(r[metric+"_high"])+"]");

@@ -37,6 +37,10 @@ def summary(data, path):
             values = [cost(r["ms"], r["mj"], "balanced") if key == "edp" else r[key] for r in rows]
             for suffix, fn in (("", median), ("_low", min), ("_high", max)):
                 result[key + suffix] = None if None in values else fn(values)
+        for field in ("setup_ms", "asset_ms", "load_ms", "binding_ms", "first_ms", "first_prefill_ms",
+                      "first_decode_ms", "process_peak_rss_bytes", "asset_bytes"):
+            vals = [row.get(field) for row in rows]
+            result[field] = None if None in vals else median(vals)
         result["per_second"] = tokens * 1000 / result["ms"]
         result["mj_per_unit"] = result["mj"] / tokens if result["mj"] else None
         yield result

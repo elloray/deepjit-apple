@@ -21,16 +21,16 @@ from .probes import graph
 async def worker(case, seed):
     import numpy as np
     from .graphs import graph as layer
+    from .reference import error, forward, inputs
     j = Runtime(device="ane")
     meta = {}
     if case in ("mutable", "frozen"):
         g = layer(33, "original")
         if case == "frozen":
             g = g.freeze()
-        # Verify a real memory hit before timing. Limit the amount of host
-        # allocation churn to a batch per window with a measured launch.
+        # Verify the same memory-cached kernel on every compilation.
         k, _ = await j.compile(g, options={"variant": "original"})
-        host = np.zeros((1, 768, 1, 33), np.float16)
+        host = inputs(33, seed)
 
         async def call():
             hit, source = await j.compile(g, options={"variant": "original"})
@@ -38,7 +38,7 @@ async def worker(case, seed):
                 raise ValueError("unexpected memory cache miss")
             return (await j.launch(k, {"x": host}))["y"]
 
-        expected = host
+        expected = forward(host)
     else:
         dims = (1, 32, 1, 65)
         rng = np.random.default_rng(seed)
@@ -46,7 +46,6 @@ async def worker(case, seed):
         if case in ("reuse", "recompute"):
             k, _ = await j.compile(graph("shared", dims))
             scope = RequestScope()
-            scope.bind("x", x)
             queries = [rng.integers(-32, 32, size=dims).astype(np.float16) for _ in range(3)]
             rev = str(k.path) + k.device
 
@@ -54,6 +53,8 @@ async def worker(case, seed):
                 return (await j.launch(k, args, entry="encode"))["features"]
 
             async def call():
+                scope.clear()
+                scope.bind("x", x)
                 outputs = []
                 for query in queries:
                     f = (await scope.pure("features", rev, ["x"], encode)
@@ -62,13 +63,6 @@ async def worker(case, seed):
                 return outputs
 
             expected = [x*x+query for query in queries]
-            # Start every request with an empty memo. Only reuse within its three heads.
-            original = call
-
-            async def call():
-                scope.clear()
-                scope.bind("x", x)
-                return await original()
         else:
             k, _ = await j.compile(graph("twice", dims))
             mode = "descriptor" if case == "descriptor" else "bytes"
@@ -85,13 +79,15 @@ async def worker(case, seed):
 
             expected = x+x
     seen = await call()
-    if isinstance(expected, list):
+    if case in ("mutable", "frozen"):
+        meta["relative_l2"] = error(seen, expected)
+    elif isinstance(expected, list):
         for y, want in zip(seen, expected, strict=True):
             np.testing.assert_array_equal(y.numpy(), want)
     else:
         np.testing.assert_array_equal(seen.numpy(), expected)
     row = await window(call)
-    return dict(**row, **meta, exact=True, process_peak_rss_bytes=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
+    return dict(**row, **meta, exact="relative_l2" not in meta, process_peak_rss_bytes=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
 
 
 def run(out, cases):
