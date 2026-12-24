@@ -29,6 +29,9 @@ DEEPJIT_COREAI_TEST_DEVICE=1 python -m pytest -q tests/coreai tests/test_executo
 
 The two smoke commands check the standalone SDK. `basic.py` goes through the extension. The build script invokes the selected Python's pybind11 and clang++ directly. No Torch, model download, CUDA toolkit, CANN, Metal toolchain or AOT build is required. Set `USE_OS_COREAI=1` before importing Core AI and leave `USE_LOCAL_COREAI` unset. The packaged runtime does not support device preferences in the tested release. Python version, system framework and SDK can all change the result.
 
+For the long-context controls, see [M4 load investigation and 2048/4096 measurements](LONG_CONTEXT.zh.md).
+The benchmark and route CLIs accept `--long-context` for the paired matrix and `--fresh-workers` for a disposable SDK home per process. Use a separate output directory per mode.
+
 ## API and ownership
 
 ```python
@@ -58,6 +61,8 @@ asyncio.run(run())
 * The prefix defaults to `COREAI`. `COREAI_JIT_CACHE_DIR`, `_JIT_DEBUG`, `_JIT_DRY_RUN`, `_JIT_COMPILE_THREADS`, `_JIT_DEVICE`, `_JIT_ENTRY` and `_JIT_GRAPH_OPTIONS` follow the normal Env lookup with `DJ_` fallback. Per-call `options=` replaces the graph-options JSON object. `extra_meta` records JSON diagnostics without changing the key. Use `extra_signature` for application dependencies. Device is fixed per Runtime. `auto` without a Router means the SDK default.
 
 ### Optional graph and request APIs
+
+* `Runtime(device="ane", recovery_dir=scratch)` opts into one bounded recovery for a specific SDK error while opening a function. Supply a private, existing writable directory. The loader may start a Python subprocess with its own temporary home, verify and open the same asset, then retry in the parent. The child never runs inference. This can take seconds and is disabled by default. Inspect `jit.load_recovery(kernel)` for the original load record. Reuse kernels where possible.
 
 * `frozen = g.freeze()` snapshots the weight bytes and metadata once. Keep the immutable object to reuse the digest on subsequent compile calls. Changes to the original graph require a new freeze. Include implementation revisions in `dependencies` and keep closures immutable. A frozen snapshot owns a copy of the tensors.
 * For an input declared with a dynamic last dimension, `g.static_shapes = {"main": {"a": {"x": (1, 64)}, "b": {"x": (1, 65)}}}` replaces the dynamic function with `main_a` and `main_b`. Use the names of the resulting functions for constraints. Graph options, shape families and hardware constraints participate in the disk key. `jit.entry_errors(kernel)` describes isolated load failures after a model opens. Use `jit.require(kernel, "main_a")` before allocating state. An SDK failure to open the entire model still fails that candidate.

@@ -103,3 +103,57 @@ q 表示仅分块查询，hq 表示按头拆分再分块查询。每块读取完
 - 2048 和 4096 的整次请求时延都是 GPU 显式 KV 最低，分别为 54.804 和 119.150 ms。逐头 KV 在 ANE 偏好下每请求芯片能耗分别低约 45.4% 和 47.5%。同为 ANE 偏好，2048 评估中分离通道的能耗更低。4096 评估中逐头布局和固定布局的时延区间重叠，校准时能耗和时延乘积选中固定显式方案。
 - 4096 完整重算的单个测量窗口只有 2 次完整请求，适合比较数量级，不宜据此判断尾延迟。4096 逐头 KV 的独立目录加载中位数接近 3 秒，固定显式 KV 约 408 ms。短生命周期进程应把载入成本纳入选择。测量是固定权重的单层综合负载，没有评估完整模型的采样、文本处理或 M5 Max。
 - [四组逐窗口数据](measurements/m4-long-20261224/windows.csv) 的 300 个窗口全部跑满，包含 108 个编码窗口和 192 个解码窗口。每个种子按独立 FP32 参考计算输出相对 L2，阈值为 0.005。两路交错会话还检查每步有效缓存前缀、未写尾部、重置和替换提示词。同一候选同一种子的参考检查在第一轮完成，其余两轮复用误差记录。四组路由计划均从校准数据重建，按独立种子核对，并从原始功耗采样复算每个窗口的能量。
+
+## 实际入口回放
+
+[恢复和路由原始读数](measurements/m4-long-20261224/replay.json) 记录第三个种子 1234 的结果。下面六个 2048 资产来自初次测量。普通加载均先在函数阶段失败。随后对同一份已提交磁盘资产开启一次性恢复，父进程在恢复成功后才发出请求。恢复时间包含额外进程、校验、独立打开和父进程重开，不能当作正常的首次加载时间。解码检查覆盖交错会话、预填、16 步解码、缓存内容与提示词替换。
+
+| 任务 | 实现 | API | 恢复耗时 ms | 最大相对 L2 |
+|---|---|---|---:|---:|
+| encoder | original | load | 1384.9 | 0.001424 |
+| encoder | heads | compile | 2555.0 | 0.001423 |
+| encoder | hq128 | load | 7854.8 | 0.001423 |
+| decoder | explicit | load | 1762.3 | 0.001655 |
+| decoder | split_heads | compile | 1835.8 | 0.001655 |
+| decoder | fixed | load | 1680.4 | 0.001655 |
+
+六个目标均成功恢复。该机制成本较高，非实时任务可按需启用。低延迟请求宜优先保留已加载 Kernel 或在创建会话前选择经过验证的备选设备。没有验证常驻模型在资源被驱逐后的行为，也未验证 4096 上一次性恢复的耗时。
+
+两种目录设置共完成八次独立回放。初次实验保留原始判定，二次实验按实际复测源码重新生成计划。常规目录的两个编码回放均因加载或独立验证问题回退到 gpu/original，独立目录的两个编码回放均选中 ane/heads。四次解码的时延路由均选中 gpu/explicit。2048 上校准时分头候选间时延差异小，保留已有分头实现符合预设稳定选择规则。
+
+## 复现步骤
+
+使用 [README](README.md) 的独立构建环境，预先设置扩展和 Python 模块所在的 PYTHONPATH、`USE_OS_COREAI=1`、独立可写的 `D`、`TMPDIR` 和 `COREAI_JIT_CACHE_DIR`。如需能量读数，将 macmon 放到 PATH。以下两次运行选择不同结果目录。第一组保留每个任务自己的 SDK 目录，第二组每个进程使用一次性 SDK 目录。后者需要每次重新承担初始化成本。两者都共享同一份 DeepJIT 资产。初次结果来自 c710bd5 的长序列矩阵，隔离入口增加于 66d789f。计划包含源码签名，修改后需要在新目录重做校准。
+
+```sh
+export VECLIB_MAXIMUM_THREADS=1
+R="$D/length-results"
+for task in encoder decoder; do
+    for n in 2048 4096; do
+        if [ "$task" = encoder ]; then other=decoder; else other=encoder; fi
+        export HOME="$D/$task-$n-home"
+        export CFFIXED_USER_HOME="$HOME" XDG_CACHE_HOME="$HOME/.cache"
+        mkdir -p "$HOME/Library/Caches"
+        for mode in long fresh; do
+            out="$R/$mode/$task-$n"
+            flag=""
+            if [ "$mode" = fresh ]; then flag=--fresh-workers; fi
+            python -m examples.coreai.benchmark all --long-context $flag --"$task" "$n" --"$other" --timeout 240 --out "$out"
+            python -m examples.coreai.report "$out"
+            python -m examples.coreai.route "$task" "$n" --long-context $flag --out "$out"
+        done
+    done
+done
+```
+
+针对曾经失败的私有实验资产，以下 `ASSET` 是含 `.committed` 与 `meta.json` 的 DeepJIT 条目目录，`USED_HOME` 为原来的私有运行目录。不能保证重现特定缓存状态。先完成普通目录的试验，避免在测试基线前预先恢复目标模型。加载对照的每个输出目录须为新目录。
+
+```sh
+python -m examples.coreai.load_probe "$ASSET" --used-home "$USED_HOME" --out "$R/reopen"
+python -m examples.coreai.load_probe "$ASSET" --controls "$ANOTHER_ASSET" "$UNRELATED_ASSET" --used-home "$USED_HOME" --out "$R/controls"
+export HOME="$D/decoder-2048-home"
+export CFFIXED_USER_HOME="$HOME" XDG_CACHE_HOME="$HOME/.cache"
+python -m examples.coreai.recovery_check "$R/recover-decoder.json" 2048 explicit split_heads fixed
+```
+
+`recovery_check` 需要已经存在的相同图与选项的缓存目录。若旧目录仍正常工作，会记录初始成功，不能将这次成功算成一次故障恢复。
