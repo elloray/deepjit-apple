@@ -7,22 +7,22 @@ import time
 import numpy as np
 
 from deep_jit.coreai import Runtime
-from .graphs import graph, ENCODERS, entry_name
+from .graphs import graph, ENCODERS, entry_name, options
 from .reference import inputs, forward, error, projected_cache, cache_error
 from .session import Decoder
 
 
-async def prepare(n, kind, device, timing=None):
+async def prepare(n, kind, device, timing=None, *, long_context=False):
     if kind == "slice" and device != "gpu":
         raise ValueError("unsafe preference for slice_update")
     jit = Runtime(device=device)
     if timing is None:
-        kernel, origin = await jit.compile(graph(n, kind), options={"variant": kind})
+        kernel, origin = await jit.compile(graph(n, kind), options=options(kind, long_context))
     else:
         start = time.perf_counter()
         g = graph(n, kind).freeze()
         frozen = time.perf_counter()
-        path, origin = await jit.compile_without_load(g, options={"variant": kind})
+        path, origin = await jit.compile_without_load(g, options=options(kind, long_context))
         written = time.perf_counter()
         kernel = await jit.load(path)
         loaded = time.perf_counter()

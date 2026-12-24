@@ -59,7 +59,7 @@ async def run(job):
     n, seed = job["length"], job["seed"]
     device, kind = job["candidate"].split("/")
     timing = {} if job.get("ablate") else None
-    model, origin = await prepare(n, kind, device, timing)
+    model, origin = await prepare(n, kind, device, timing, long_context=job.get("long_context", False))
     errors = job.get("errors") or await check(model, n, seed)
     rows = []
     if job["mode"] != "validate":

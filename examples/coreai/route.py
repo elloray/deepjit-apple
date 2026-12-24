@@ -6,7 +6,7 @@ from pathlib import Path
 
 from deep_jit.coreai.routing import Router, GOALS, DEVICES, valid
 from .benchmark import candidates, context, environment
-from .graphs import graph, entry_name
+from .graphs import graph, entry_name, options
 from .reference import error, forward, inputs
 from .session import Decoder
 from .validate import vectors
@@ -30,12 +30,12 @@ async def run(args):
     n = args.length
     steps = args.steps if args.task == "decoder" else 0
     phase = f"request{steps}" if steps else "encode"
-    ctx = context(environment(), args.task, n, args.ablate)
+    ctx = context(environment(), args.task, n, args.ablate, args.long_context)
     key = dict(**ctx, phase=phase, steps=steps)
-    router = Router(args.out / "plans", key, candidates(args.task, args.ablate))
+    router = Router(args.out / "plans", key, candidates(args.task, args.ablate, args.long_context))
 
     def factory(kind):
-        return graph(n, kind), {"variant": kind}
+        return graph(n, kind), options(kind, args.long_context)
 
     eligible = verified(args.out, ctx, phase) if args.ablate and router.path.exists() else None
     choice, jit, kernel, origin = await router.compile(
@@ -60,9 +60,12 @@ if __name__ == "__main__":
     parser.add_argument("length", type=int)
     parser.add_argument("--steps", type=int, default=16, choices=range(1, 17))
     parser.add_argument("--ablate", action="store_true")
+    parser.add_argument("--long-context", action="store_true")
     parser.add_argument("--device", default="auto", choices=DEVICES)
     parser.add_argument("--goal", default="latency", choices=GOALS)
     parser.add_argument("--out", type=Path, default=Path("build/coreai/results"))
     from .power import exclusive
+    args = parser.parse_args()
+    args.ablate |= args.long_context
     with exclusive():
-        asyncio.run(run(parser.parse_args()))
+        asyncio.run(run(args))

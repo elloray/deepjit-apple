@@ -36,8 +36,13 @@ def environment():
                 idle_subtracted=False, load_avg=os.getloadavg(), timestamp=time.time())
 
 
-def candidates(task, ablate=False):
+def candidates(task, ablate=False, long_context=False):
     from .graphs import ENCODERS, DECODERS, CHUNKED, FIXED
+    if long_context:
+        if task == "encoder":
+            return ["gpu/original", "ane/original", "ane/heads", *["ane/" + k for k in CHUNKED]]
+        return ["gpu/full", "ane/full", "gpu/explicit", "ane/explicit", "ane/gated",
+                "ane/fixed", "ane/split_channels", "ane/split_heads"]
     if ablate:
         names = (["original", "heads", "fused", "dynamic", "multi", *CHUNKED]
                  if task == "encoder" else ["full", "explicit", "gated", *FIXED])
@@ -49,12 +54,12 @@ def candidates(task, ablate=False):
     return legacy + [d + "/" + kinds[0] for d in ("default", "cpu")]
 
 
-def context(env, task, n, ablate=False):
+def context(env, task, n, ablate=False, long_context=False):
     from .graphs import graph
     spec, _ = graph(n, "original" if task == "encoder" else "full").snapshot()
     key = {k: env[k] for k in ("hardware", "memory", "toolchain", "supply", "macmon")}
     return dict(**key, task=task, length=n, model=hashlib.sha256(spec.encode()).hexdigest(),
-                suite=2, ablate=ablate, revisions=revisions())
+                suite=2, ablate=ablate, long_context=long_context, revisions=revisions())
 
 
 def revisions():
@@ -97,8 +102,8 @@ def group(args, task, n, mode):
     out = args.out
     name = f"{mode}-{task}-{n}"
     env = environment()
-    pool = candidates(task, args.ablate)
-    ctx = context(env, task, n, args.ablate)
+    pool = candidates(task, args.ablate, args.long_context)
+    ctx = context(env, task, n, args.ablate, args.long_context)
     routers = routes(out, ctx, pool)
     selection = []
     phases = ["encode"] if task == "encoder" else ["prefill", "decode", "chain16", "request1", "request16"]
@@ -141,7 +146,8 @@ def group(args, task, n, mode):
                 if min(shutil.disk_usage(out).free, shutil.disk_usage("/").free) < 2 * 1024**3:
                     raise RuntimeError("low disk space")
                 job = dict(mode=mode, length=n, seed=seed, candidate=candidate,
-                           phases=targets[candidate], errors=errors.get(candidate), ablate=args.ablate)
+                           phases=targets[candidate], errors=errors.get(candidate), ablate=args.ablate,
+                           long_context=args.long_context)
                 print(name, i, candidate, flush=True)
                 result, failure = child(job, args.timeout)
                 if failure:
@@ -172,8 +178,12 @@ def main():
     parser.add_argument("--encoder", nargs="*", type=int, default=ENCODER)
     parser.add_argument("--decoder", nargs="*", type=int, default=DECODER)
     parser.add_argument("--ablate", action="store_true", help="compare individual optimizations, replay every qualified candidate")
+    parser.add_argument("--long-context", action="store_true",
+                        help="matched full/KV and query-block ablations, up to 384 head/chunk groups")
     parser.add_argument("--timeout", type=int, default=150)
     args = parser.parse_args()
+    if args.long_context:
+        args.ablate = True
     args.out.mkdir(parents=True, exist_ok=True)
     for task, lengths in [("encoder", args.encoder), ("decoder", args.decoder)]:
         for n in lengths:

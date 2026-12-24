@@ -95,7 +95,8 @@ def build(spec, w, flags):
                 q, k, v = project(x, w, kind == "fused")
                 if kind in CHUNKED:
                     size, separate = CHUNKED[kind]
-                    plan = attention.AttentionPlan(1, 12, 64, n, n, size, separate)
+                    plan = attention.AttentionPlan(1, 12, 64, n, n, size, separate,
+                                                   max_products=flags.get("max_products", 128))
                     return finish(x, plan.build(q, k, v), w)
                 return finish(x, attend(q, k, v, n, kind in ("heads", "fused")), w)
         elif kind == "full":
@@ -214,3 +215,11 @@ def graph(n, kind):
 
 def entry_name(n, kind):
     return f"main_s{n}" if kind == "multi" else "main"
+
+
+def options(kind, long_context=False):
+    flags = {"variant": kind}
+    if long_context and kind in CHUNKED:
+        # Explicit stress test. The generic builder retains its lower default.
+        flags["max_products"] = 384
+    return flags
