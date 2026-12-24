@@ -63,11 +63,14 @@ def bind(value, descriptor=None, *, mode="bytes"):
             raise ValueError("descriptor binding needs a concrete input")
         target = rt.NDArray.from_descriptor(descriptor)
         view = target.numpy()
-        if not view.flags.writeable or view.flags.owndata:
-            # DLPack often exposes a read-only view. Never force it writable.
-            return Binding(rt.NDArray(host), "bytes-fallback", packed)
-        np.copyto(view, host, casting="no")
-        return Binding(target, mode, packed)
+        # A writable DLPack export need not alias the SDK's storage. A second
+        # export on macOS 27 can show all zeros even after a successful copy.
+        if (view.flags.writeable and not view.flags.owndata and
+                np.shares_memory(view, target.numpy())):
+            np.copyto(view, host, casting="no")
+            if np.array_equal(target.numpy(), host):
+                return Binding(target, mode, packed)
+        return Binding(rt.NDArray(host), "bytes-fallback", packed)
     return Binding(rt.NDArray(host, backing=rt.StorageKind(mode)), mode, packed)
 
 
