@@ -182,7 +182,7 @@ class Router:
                 jit = self._runtimes[key]
                 kernel, origin = await jit.compile(graph, options=options)
                 if kernel is not None and required:
-                    jit.require(kernel, *required)
+                    jit.require(kernel, *(required(choice) if callable(required) else required))
             except RuntimeError as err:
                 errors.append(f"{choice.candidate}: {err}")
                 continue

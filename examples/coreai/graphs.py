@@ -13,7 +13,7 @@ from . import reference, state_compat
 ENCODERS = ("original", "heads", "fused", "dynamic")
 CHUNKED = {f"{prefix}{size}": (size, separate)
            for prefix, separate in (("q", False), ("hq", True)) for size in (128, 256, 512)}
-ENCODERS += tuple(CHUNKED)
+ENCODERS += (*CHUNKED, "multi")
 DECODERS = ("full", "explicit", "gated", "slice")
 FIXED = ("fixed", "fixed_native", "split_channels", "split_heads")
 EXPLICIT = ("explicit", "fixed", "split_channels", "split_heads")
@@ -194,7 +194,10 @@ def split_decoder(n, w, kind):
 def graph(n, kind):
     if kind not in ENCODERS + DECODERS or n <= 0:
         raise ValueError("invalid graph")
-    if kind == "dynamic":
+    configs = None
+    if kind == "multi":
+        configs = {"main": {f"s{i}": {"x": shape(i)} for i in (n, n+1)}}
+    if kind in ("dynamic", "multi"):
         n = -1
     state = {} if kind in ("full", *EXPLICIT) else {"kv": ["float16", 1, 1536, 1, capacity(n)]}
     entries = {"main": {}} if kind in ENCODERS else {"prefill": state, "decode": state}
@@ -206,4 +209,8 @@ def graph(n, kind):
         deps["attention"] = hashlib.sha256(Path(attention.__file__).read_bytes()).hexdigest()
     return Graph("pre-norm-v1", build, deps,
                  {"x": dict(shape=shape(n), layout="BCHW", dtype="float16")},
-                 entries, reference.weights())
+                 entries, reference.weights(), static_shapes=configs)
+
+
+def entry_name(n, kind):
+    return f"main_s{n}" if kind == "multi" else "main"

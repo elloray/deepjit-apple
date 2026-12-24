@@ -3,6 +3,7 @@ import asyncio
 import json
 import math
 import os
+import resource
 import statistics
 import sys
 import time
@@ -57,12 +58,16 @@ async def calls(model, n, seed, phases):
 async def run(job):
     n, seed = job["length"], job["seed"]
     device, kind = job["candidate"].split("/")
-    model, origin = await prepare(n, kind, device)
+    timing = {} if job.get("ablate") else None
+    model, origin = await prepare(n, kind, device, timing)
     errors = job.get("errors") or await check(model, n, seed)
     rows = []
     if job["mode"] != "validate":
         async for phase, call in calls(model, n, seed, job["phases"]):
             rows.append(dict(phase=phase, load_avg=os.getloadavg()[0], **await window(call)))
+    if timing is not None:
+        for row in rows:
+            row.update(timing, process_peak_rss_bytes=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
     return dict(errors=errors, cache=origin, rows=rows)
 
 

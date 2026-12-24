@@ -36,23 +36,39 @@ def environment():
                 idle_subtracted=False, load_avg=os.getloadavg(), timestamp=time.time())
 
 
-def candidates(task):
+def candidates(task, ablate=False):
     from .graphs import ENCODERS, DECODERS, CHUNKED, FIXED
-    kinds = [k for k in ENCODERS if k not in CHUNKED] if task == "encoder" else [k for k in DECODERS if k not in FIXED]
+    if ablate:
+        names = (["original", "heads", "fused", "dynamic", "multi", *CHUNKED]
+                 if task == "encoder" else ["full", "explicit", "gated", *FIXED])
+        return [f"{d}/{names[0]}" for d in ("gpu", "ane", "default", "cpu")] + [
+            f"ane/{name}" for name in names[1:]]
+    kinds = ([k for k in ENCODERS if k not in CHUNKED and k != "multi"]
+             if task == "encoder" else [k for k in DECODERS if k not in FIXED])
     legacy = [d + "/" + k for k in kinds for d in ("gpu", "ane") if k != "slice" or d == "gpu"]
     return legacy + [d + "/" + kinds[0] for d in ("default", "cpu")]
 
 
-def context(env, task, n):
+def context(env, task, n, ablate=False):
     from .graphs import graph
     spec, _ = graph(n, "original" if task == "encoder" else "full").snapshot()
     key = {k: env[k] for k in ("hardware", "memory", "toolchain", "supply", "macmon")}
     return dict(**key, task=task, length=n, model=hashlib.sha256(spec.encode()).hexdigest(),
-                suite=1)
+                suite=2, ablate=ablate, revisions=revisions())
+
+
+def revisions():
+    from deep_jit.coreai import attention, layout, reuse
+    paths = [Path(m.__file__) for m in (attention, layout, reuse)]
+    paths += [Path(__file__).with_name(k + ".py") for k in
+              ("benchmark", "graphs", "session", "validate", "measure", "reference", "state_compat")]
+    return {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in paths}
 
 
 def routes(out, ctx, pool):
     phases = {"encode": 0} if ctx["task"] == "encoder" else {"request1": 1, "request16": 16}
+    if ctx.get("ablate"):
+        phases.pop("request1", None)
     return {p: Router(out / "plans", dict(**ctx, phase=p, steps=s), pool) for p, s in phases.items()}
 
 
@@ -81,11 +97,13 @@ def group(args, task, n, mode):
     out = args.out
     name = f"{mode}-{task}-{n}"
     env = environment()
-    pool = candidates(task)
-    ctx = context(env, task, n)
+    pool = candidates(task, args.ablate)
+    ctx = context(env, task, n, args.ablate)
     routers = routes(out, ctx, pool)
     selection = []
     phases = ["encode"] if task == "encoder" else ["prefill", "decode", "chain16", "request1", "request16"]
+    if args.ablate and task == "decoder":
+        phases = ["prefill", "decode", "request16"]
     targets = {c: phases for c in pool}
     if mode == "evaluate":
         targets = {}
@@ -104,7 +122,7 @@ def group(args, task, n, mode):
                     if phase not in requested:
                         requested.append(phase)
         # Re-measure fixed baselines independently on the evaluation seed too.
-        for c in pool[:2]:
+        for c in (pool if args.ablate else pool[:2]):
             if c not in json.loads(next(iter(routers.values())).path.read_text())["failed"]:
                 targets[c] = list(routers)
     seed = 907 if mode == "evaluate" else 71
@@ -123,7 +141,7 @@ def group(args, task, n, mode):
                 if min(shutil.disk_usage(out).free, shutil.disk_usage("/").free) < 2 * 1024**3:
                     raise RuntimeError("low disk space")
                 job = dict(mode=mode, length=n, seed=seed, candidate=candidate,
-                           phases=targets[candidate], errors=errors.get(candidate))
+                           phases=targets[candidate], errors=errors.get(candidate), ablate=args.ablate)
                 print(name, i, candidate, flush=True)
                 result, failure = child(job, args.timeout)
                 if failure:
@@ -153,6 +171,7 @@ def main():
     parser.add_argument("--out", type=Path, default=Path("build/coreai/results"))
     parser.add_argument("--encoder", nargs="*", type=int, default=ENCODER)
     parser.add_argument("--decoder", nargs="*", type=int, default=DECODER)
+    parser.add_argument("--ablate", action="store_true", help="compare individual optimizations, replay every qualified candidate")
     parser.add_argument("--timeout", type=int, default=150)
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
