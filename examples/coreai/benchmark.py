@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import time
+import tempfile
 
 from deep_jit.coreai import canonical
 from deep_jit.coreai.routing import Router, GOALS, DEVICES
@@ -54,12 +55,13 @@ def candidates(task, ablate=False, long_context=False):
     return legacy + [d + "/" + kinds[0] for d in ("default", "cpu")]
 
 
-def context(env, task, n, ablate=False, long_context=False):
+def context(env, task, n, ablate=False, long_context=False, fresh_workers=False):
     from .graphs import graph
     spec, _ = graph(n, "original" if task == "encoder" else "full").snapshot()
     key = {k: env[k] for k in ("hardware", "memory", "toolchain", "supply", "macmon")}
     return dict(**key, task=task, length=n, model=hashlib.sha256(spec.encode()).hexdigest(),
-                suite=2, ablate=ablate, long_context=long_context, revisions=revisions())
+                suite=2, ablate=ablate, long_context=long_context, fresh_workers=fresh_workers,
+                revisions=revisions())
 
 
 def revisions():
@@ -77,10 +79,21 @@ def routes(out, ctx, pool):
     return {p: Router(out / "plans", dict(**ctx, phase=p, steps=s), pool) for p, s in phases.items()}
 
 
-def child(job, timeout):
+def home_env(home):
+    # Set before the worker imports the SDK. No process-wide environment mutation.
+    home = Path(home).resolve()
+    (home / "Library/Caches").mkdir(parents=True, exist_ok=True)
+    return dict(os.environ, HOME=str(home), CFFIXED_USER_HOME=str(home),
+                XDG_CACHE_HOME=str(home / ".cache"))
+
+
+def child(job, timeout, *, fresh_root=None):
     cmd = [sys.executable, "-X", "faulthandler", "-m", "examples.coreai.measure", canonical(job)]
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        with (tempfile.TemporaryDirectory(dir=fresh_root, prefix="worker-")
+              if fresh_root is not None else nullcontext()) as home:
+            p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,
+                               env=home_env(home) if home else None)
     except subprocess.TimeoutExpired as e:
         return None, dict(reason=f"timeout after {timeout}s", exit_code=None,
                           stderr=(e.stderr or b"").decode(errors="replace")[-3000:])
@@ -103,7 +116,7 @@ def group(args, task, n, mode):
     name = f"{mode}-{task}-{n}"
     env = environment()
     pool = candidates(task, args.ablate, args.long_context)
-    ctx = context(env, task, n, args.ablate, args.long_context)
+    ctx = context(env, task, n, args.ablate, args.long_context, args.fresh_workers)
     routers = routes(out, ctx, pool)
     selection = []
     phases = ["encode"] if task == "encoder" else ["prefill", "decode", "chain16", "request1", "request16"]
@@ -149,7 +162,7 @@ def group(args, task, n, mode):
                            phases=targets[candidate], errors=errors.get(candidate), ablate=args.ablate,
                            long_context=args.long_context)
                 print(name, i, candidate, flush=True)
-                result, failure = child(job, args.timeout)
+                result, failure = child(job, args.timeout, fresh_root=out if args.fresh_workers else None)
                 if failure:
                     failures.append(dict(candidate=candidate, round=i, **failure))
                     print(failure["reason"], failure["exit_code"], flush=True)
@@ -180,6 +193,8 @@ def main():
     parser.add_argument("--ablate", action="store_true", help="compare individual optimizations, replay every qualified candidate")
     parser.add_argument("--long-context", action="store_true",
                         help="matched full/KV and query-block ablations, up to 384 head/chunk groups")
+    parser.add_argument("--fresh-workers", action="store_true",
+                        help="use a disposable SDK home per process, sharing committed DeepJIT assets")
     parser.add_argument("--timeout", type=int, default=150)
     args = parser.parse_args()
     if args.long_context:

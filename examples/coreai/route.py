@@ -30,7 +30,7 @@ async def run(args):
     n = args.length
     steps = args.steps if args.task == "decoder" else 0
     phase = f"request{steps}" if steps else "encode"
-    ctx = context(environment(), args.task, n, args.ablate, args.long_context)
+    ctx = context(environment(), args.task, n, args.ablate, args.long_context, args.fresh_workers)
     key = dict(**ctx, phase=phase, steps=steps)
     router = Router(args.out / "plans", key, candidates(args.task, args.ablate, args.long_context))
 
@@ -61,6 +61,8 @@ if __name__ == "__main__":
     parser.add_argument("--steps", type=int, default=16, choices=range(1, 17))
     parser.add_argument("--ablate", action="store_true")
     parser.add_argument("--long-context", action="store_true")
+    parser.add_argument("--fresh-workers", action="store_true",
+                        help="use plans from isolated workers and open in a private SDK home")
     parser.add_argument("--device", default="auto", choices=DEVICES)
     parser.add_argument("--goal", default="latency", choices=GOALS)
     parser.add_argument("--out", type=Path, default=Path("build/coreai/results"))
@@ -68,4 +70,15 @@ if __name__ == "__main__":
     args = parser.parse_args()
     args.ablate |= args.long_context
     with exclusive():
-        asyncio.run(run(args))
+        if args.fresh_workers:
+            # Imports above may already have initialized the runtime in this interpreter.
+            import subprocess
+            import sys
+            import tempfile
+            from .benchmark import home_env
+            args.out.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=args.out, prefix="replay-") as home:
+                subprocess.run([sys.executable, "-m", "examples.coreai.replay",
+                                json.dumps(vars(args), default=str)], env=home_env(home), check=True)
+        else:
+            asyncio.run(run(args))
