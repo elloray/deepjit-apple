@@ -99,7 +99,7 @@ async def probe(case):
     if case == "shapes":
         g = graph("twice", shape(-1), static_shapes={"main": {f"s{n}": {"x": shape(n)} for n in sizes}})
     else:
-        constraint = dict(allocation="IOSurface", alignments=[1, 1, 1, 32], interleave=[])
+        constraint = dict(allocation="IOSurface", alignments=[1, 1, 1, 32, 1], interleave=[1, 1, 1, 1])
         g = graph("twice", shape(33), constraints={"main": {"x": constraint}} if case == "constraint" else None)
         sizes = [33]
     k, _ = await j.compile(g)

@@ -77,6 +77,8 @@ def constrain(program, entry, tensors):
     constraints = {}
     for name, cfg in tensors.items():
         alignment, interleave = tuple(cfg["alignments"]), tuple(cfg["interleave"])
+        if len(alignment) != len(interleave)+1:
+            raise ValueError("Core AI requires rank+1 alignment factors and rank interleave factors")
         if not alignment or any(type(i) is not int or i <= 0 for i in alignment + interleave):
             raise ValueError("expected positive hardware layout factors")
         constraints[name] = ai.HardwareConstraints(ai.AllocationType(cfg["allocation"]),
