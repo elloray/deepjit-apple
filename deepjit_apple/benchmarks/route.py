@@ -39,11 +39,12 @@ async def run(args):
     def factory(kind):
         return graph(n, kind), options(kind, args.long_context)
 
-    eligible = verified(args.out, ctx, phase) if args.ablate and router.path.exists() else None
+    eligible = verified(args.out, ctx, phase) if router.path.exists() else None
+    policy = {"invalidate_ane_cache": True} if args.invalidate_ane_cache else {}
     choice, jit, kernel, origin = await router.compile(
         factory, goal=args.goal, device=args.device, eligible=eligible,
-        invalidate_ane_cache=args.invalidate_ane_cache,
-        required=lambda c: ("prefill", "decode") if steps else (entry_name(n, c.variant),))
+        required=lambda c: ("prefill", "decode") if steps else (entry_name(n, c.variant),),
+        **policy)
     if not steps:
         x = inputs(n, 1234)
         y = (await jit.launch(kernel, {"x": x}, entry=entry_name(n, choice.variant)))["y"]
@@ -54,8 +55,8 @@ async def run(args):
         session = Decoder(jit, kernel, n, choice.variant, host_steps=args.ablate).session()
         y = await session.request(prompt, tokens[:steps])
         ref = forward(np.concatenate([prompt, *tokens[:steps]], axis=3), causal=True)[..., -1:]
-    print(json.dumps(dict(**vars(choice), phase=phase, cache=origin, recovered=kernel.recovered,
-                          relative_l2=error(y, ref))))
+    print(json.dumps(dict(**vars(choice), phase=phase, cache=origin,
+                          recovered=getattr(kernel, "recovered", False), relative_l2=error(y, ref))))
 
 
 if __name__ == "__main__":

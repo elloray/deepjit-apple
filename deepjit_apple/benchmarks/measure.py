@@ -62,7 +62,8 @@ async def run(job):
     model, origin, recovered = await prepare(n, kind, device, timing,
                                              long_context=job.get("long_context", False),
                                              invalidate_ane_cache=job.get("invalidate_ane_cache", False))
-    errors = job.get("errors") or await check(model, n, seed)
+    # Each worker reopens the model. Check its own outputs before timing.
+    errors = await check(model, n, seed)
     rows = []
     if job["mode"] != "validate":
         async for phase, call in calls(model, n, seed, job["phases"]):

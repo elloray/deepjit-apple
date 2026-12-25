@@ -191,7 +191,7 @@ def group(args, task, n, mode):
                     continue
                 check_space(out)
                 job = dict(mode=mode, length=n, seed=seed, candidate=candidate,
-                           phases=targets[candidate], errors=errors.get(candidate), ablate=args.ablate,
+                           phases=targets[candidate], ablate=args.ablate,
                            long_context=args.long_context, invalidate_ane_cache=args.invalidate_ane_cache)
                 print(name, i, candidate, flush=True)
                 result, failure = child(job, args.timeout, fresh_root=out if args.fresh_workers else None)
@@ -199,11 +199,13 @@ def group(args, task, n, mode):
                     failures.append(dict(candidate=candidate, round=i, **failure))
                     print(failure["reason"], failure["exit_code"], flush=True)
                 else:
-                    errors[candidate] = result["errors"]
+                    observed = result["errors"]
+                    previous = errors.get(candidate, observed)
+                    errors[candidate] = [max(a, b) for a, b in zip(previous, observed, strict=True)]
                     for r in result["rows"]:
                         rows.append(dict(candidate=candidate, round=i, cache=result["cache"],
                                          recovered=result["recovered"],
-                                         max_error=max(result["errors"]), **r))
+                                         errors=observed, max_error=max(observed), **r))
                 write(path, data)
     if mode != "validate":
         samples = read_log(raw)

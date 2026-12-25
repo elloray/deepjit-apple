@@ -30,11 +30,16 @@ def cost(ms, mj, goal):
     return mj if goal == "energy" else ms * mj
 
 
+def verified_errors(row, errors):
+    return bool(errors) and all(0 <= x < .005 for x in errors) and max(errors) == row["max_error"]
+
+
 def valid(rows, phase):
     group = sorted((r for r in rows if r["phase"] == phase), key=lambda r: r["round"])
     if len(group) < 3 or [r["round"] for r in group] != list(range(len(group))):
         return []
-    if any(not (0 <= r["max_error"] < .005 and 0 < r["ms"] < math.inf) for r in group):
+    if any(not (0 <= r["max_error"] < .005 and 0 < r["ms"] < math.inf)
+           or ("errors" in r and not verified_errors(r, r["errors"])) for r in group):
         return []
     return group
 

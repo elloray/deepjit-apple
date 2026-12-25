@@ -63,14 +63,13 @@ def build(spec, w, flags):
 
 
 class SplitSession(Session):
-    async def prefill(self, prompt):
+    async def _prefill(self, prompt):
         validate(prompt, self.model.n)
-        async with self.lock:
-            self.position = None
-            self.kv = {k: rt.NDArray(np.zeros(self.model.dims, F16)) for k in ("k", "v")}
-            y = await self._call("prefill", {"x": prompt})
-            self.position = 0
-            return y
+        self.position = None
+        self.kv = {k: rt.NDArray(np.zeros(self.model.dims, F16)) for k in ("k", "v")}
+        y = await self._call("prefill", {"x": prompt})
+        self.position = 0
+        return y
 
     async def _call(self, entry, args):
         return (await self.model.jit.launch(self.model.kernel, args, entry=entry, state=self.kv))["y"]

@@ -55,21 +55,24 @@ class Session:
         self.history = self.kv = None
 
     async def prefill(self, prompt):
+        async with self.lock:
+            return await self._prefill(prompt)
+
+    async def _prefill(self, prompt):
         m = self.model
         validate(prompt, m.n)
-        async with self.lock:
-            self.position = None
-            if m.kind == "full":
-                self.history = np.zeros(shape(m.n+16), np.float16)
-                self.history[..., :m.n] = prompt
-            elif m.kind in ("split_channels", "split_heads"):
-                self.kv = {k: rt.NDArray(np.zeros(split_dims(m.n, m.kind), np.float16))
-                           for k in ("k", "v")}
-            else:
-                self.kv = rt.NDArray(np.zeros((1, 1536, 1, capacity(m.n)), np.float16))
-            result = await self._call("prefill", {"x": prompt})
-            self.position = 0
-            return result
+        self.position = None
+        if m.kind == "full":
+            self.history = np.zeros(shape(m.n+16), np.float16)
+            self.history[..., :m.n] = prompt
+        elif m.kind in ("split_channels", "split_heads"):
+            self.kv = {k: rt.NDArray(np.zeros(split_dims(m.n, m.kind), np.float16))
+                       for k in ("k", "v")}
+        else:
+            self.kv = rt.NDArray(np.zeros((1, 1536, 1, capacity(m.n)), np.float16))
+        result = await self._call("prefill", {"x": prompt})
+        self.position = 0
+        return result
 
     async def _call(self, entry, args):
         state = None
@@ -87,29 +90,34 @@ class Session:
         return out["y"]
 
     async def decode(self, token):
-        validate(token, 1)
         async with self.lock:
-            i = self.position
-            if i is None or i >= 16:
-                raise ValueError("prefill required or decode limit reached")
-            # A failed or cancelled write invalidates this session.
-            self.position = None
-            if self.model.kind == "full":
-                p = self.model.n + i
-                self.history[..., p:p+1] = token
-                y = await self._call("decode", {"x": self.history})
-                y = y.numpy()[..., p:p+1].copy()
-            else:
-                y = await self._call("decode", dict(x=token, **self.model.controls[i]))
-                if self.model.host_steps:
-                    y = y.numpy().copy()
-            self.position = i + 1
-            return y
+            return await self._decode(token)
+
+    async def _decode(self, token):
+        validate(token, 1)
+        i = self.position
+        if i is None or i >= 16:
+            raise ValueError("prefill required or decode limit reached")
+        # A failed or cancelled write invalidates this session.
+        self.position = None
+        if self.model.kind == "full":
+            p = self.model.n + i
+            self.history[..., p:p+1] = token
+            y = await self._call("decode", {"x": self.history})
+            y = y.numpy()[..., p:p+1].copy()
+        else:
+            y = await self._call("decode", dict(x=token, **self.model.controls[i]))
+            if self.model.host_steps:
+                y = y.numpy().copy()
+        self.position = i + 1
+        return y
 
     async def request(self, prompt, tokens):
         if not 1 <= len(tokens) <= 16:
             raise ValueError("expected 1 to 16 decode steps")
-        await self.prefill(prompt)
-        for token in tokens:
-            y = await self.decode(token)
-        return y
+        # A concurrent prefill must not replace the prompt between decode calls.
+        async with self.lock:
+            await self._prefill(prompt)
+            for token in tokens:
+                y = await self._decode(token)
+            return y

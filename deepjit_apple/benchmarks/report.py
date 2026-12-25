@@ -8,7 +8,7 @@ import sys
 import tempfile
 
 from .power import integrate, read_log
-from deepjit_apple.routing import Router, cost
+from deepjit_apple.routing import Router, cost, verified_errors
 
 
 class _OriginalRouter(Router):
@@ -49,7 +49,11 @@ def summary(data, path):
         for key, value in integrate(row, log).items():
             if row[key] != value:
                 raise ValueError(f"raw log mismatch in {path}: {key}")
-        if row["max_error"] != max(data["errors"][row["candidate"]]) or not row["max_error"] < .005:
+        # Legacy logs only recorded one error vector for the entire candidate.
+        aggregate = data["errors"][row["candidate"]]
+        observed = row.get("errors", aggregate)
+        if (not verified_errors(row, observed) or len(observed) != len(aggregate)
+                or not all(a <= b < .005 for a, b in zip(observed, aggregate))):
             raise ValueError(f"numeric mismatch in {path}")
         groups[row["candidate"], row["phase"]].append(row)
     for (candidate, phase), rows in groups.items():
