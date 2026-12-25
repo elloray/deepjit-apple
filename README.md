@@ -22,8 +22,9 @@ flag is absent. Routing and report replay do not load Core AI or PyTorch.
 ## Run on a Mac
 
 Use Apple silicon, macOS 27, a Swift toolchain with the Core AI SDK,
-Apple Clang and Python 3.12. Point `DEEPJIT_ROOT` at a separate checkout
-of `codex/coreai-upstream` with the native backend (tested with `84112f5`).
+Apple Clang and Python 3.12. Point `DEEPJIT_ROOT` at a separate DeepJIT
+checkout with the native Core AI backend. The tested revision is
+[`5d0906c` on `codex/coreai-upstream`](https://github.com/elloray/DeepJIT/tree/5d0906cf56c50756d29f33ae971644b3578dc32a).
 For sibling checkouts named `DeepJIT` and `deepjit-apple`, run the following
 from `deepjit-apple`.
 
