@@ -5,27 +5,21 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
-import traceback
+
+from .coreai import FunctionLoadError
 
 
 _MARKER = "Foundation._GenericObjCError"
 
 
 def lookup_failure(error):
-    """The Python SDK uses RuntimeError for both model and function load failures."""
-    if _MARKER not in str(error):
-        return False
-    from coreai import runtime as rt
-    # Match the public SDK method itself, never a line number or a DeepJIT frame.
-    # A static family with no usable entries may have lost the individual traces.
-    method = getattr(rt.AIModel.load_function, "__code__", None)
-    return (any(frame.f_code is method for frame, _ in traceback.walk_tb(error.__traceback__))
-            or str(error).startswith("no usable entries: "))
+    """Both executors identify the failing stage. Text alone never triggers repair."""
+    return isinstance(error, FunctionLoadError) and _MARKER in str(error)
 
 
 def _open(model):
     from coreai import runtime as rt
-    from .diagnostics import specialization_options
+    from .coreai import specialization_options
     return asyncio.run(rt.AIModel.load(model, specialization_options("ane")))
 
 
@@ -57,16 +51,17 @@ def _prime(asset, scratch):
             raise RuntimeError(f"prime exit {proc.returncode}: {proc.stderr[-600:]}")
 
 
-def repair(asset, *, invalidate, scratch):
+def repair(asset, *, invalidate, scratch, verify=None):
     """Synchronous worker. DeepJIT must be free to take its own lock on retry."""
     import fcntl
-    from deep_jit.coreai import verify_asset
+    if verify is None:
+        from .coreai import verify_asset as verify
 
     asset = Path(asset).resolve()
     model = asset / "model.aimodel"
     with (asset / ".committed").open("rb") as marker:
         fcntl.flock(marker, fcntl.LOCK_EX)
-        entries = verify_asset(asset)["entries"]
+        entries = verify(asset)["entries"]
         failed = _failed_entries(model, entries)
         if not failed:
             # A transient lookup or another process may already have fixed it.
@@ -83,7 +78,7 @@ def repair(asset, *, invalidate, scratch):
 
 
 if __name__ == "__main__":
-    from deep_jit.coreai import verify_asset
+    from deepjit_apple.coreai import verify_asset
 
     path = Path(sys.argv[1])
     graph = verify_asset(path)

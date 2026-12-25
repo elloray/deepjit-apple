@@ -5,7 +5,7 @@ build-backend = "uv_build"
 [project]
 name = "deepjit-apple"
 version = "0.1.0"
-description = "Core AI graph optimizations, routing and benchmarks for DeepJIT"
+description = "Python graph authoring, Core AI bindings and Apple silicon benchmarks for DeepJIT"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
@@ -13,7 +13,7 @@ license-files = ["LICENSE"]
 dependencies = ["numpy>=1.26"]
 
 [project.optional-dependencies]
-device = ["coreai-core==1.0.0", "pybind11==3.1.0"]
+device = ["coreai-core==1.0.0", "pybind11==3.1.0", "ml_dtypes>=0.6"]
 test = ["pytest>=8"]
 browser = ["playwright"]
 

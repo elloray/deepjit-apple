@@ -8,7 +8,7 @@ import subprocess
 import sys
 import time
 
-from deep_jit.coreai import Graph, Runtime
+from deepjit_apple.coreai import Graph, Runtime
 from deepjit_apple import attention, layout
 from .benchmark import write
 from .power import exclusive
@@ -143,7 +143,7 @@ async def probe(case):
     from coreai import authoring as ai
     asset = ai.AIModelAsset.load(Path(k.path) / "model.aimodel")
     summary = asset.summary(include_statistics=True)
-    return dict(exact=len(rows) == len(sizes), rows=rows, errors=j.entry_errors(k),
+    return dict(exact=len(rows) == len(sizes), rows=rows, errors=j.entry_errors(k), executor=j.executor,
                 operations=summary.operation_distribution if summary else None)
 
 

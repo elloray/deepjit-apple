@@ -7,7 +7,7 @@ from typing import Annotated
 from coreai import authoring as ai
 import numpy as np
 
-from deep_jit.coreai import Graph, Runtime
+from deepjit_apple.coreai import Graph, Runtime
 
 
 def build(spec, weights, options):
@@ -37,7 +37,7 @@ async def main():
     for kernel, origin in [(await jit.load(path), "explicit"), await jit.compile(g), await jit.compile(g)]:
         out = await jit.launch(kernel, {"x": x})
         np.testing.assert_array_equal(out["y"].numpy(), x + 1)
-        print(kernel.device, origin, out["y"].numpy())
+        print(kernel.executor, kernel.device, origin, out["y"].numpy())
 
 
 if __name__ == "__main__":

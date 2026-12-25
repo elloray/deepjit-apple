@@ -7,7 +7,7 @@ import sys
 import time
 from weakref import WeakKeyDictionary
 
-from deep_jit.coreai import Graph, Runtime as CoreRuntime
+from deepjit_apple.coreai import Graph, Runtime as CoreRuntime
 
 from . import recovery
 
@@ -54,8 +54,9 @@ class Runtime(CoreRuntime):
                 # verified artifact without running the builder a second time.
                 graph = replace(graph, builder=_no_rebuild)
                 directory, _ = await super().compile_without_load(graph, options=options)
-            record = await asyncio.to_thread(recovery.repair, directory,
-                                             invalidate=self._invalidate, scratch=self._scratch)
+            record = await asyncio.to_thread(
+                recovery.repair, directory, invalidate=self._invalidate,
+                scratch=self._scratch, verify=self.verify_asset)
             # The worker has released the marker before either backend call.
             if graph is None:
                 result = await super().load(directory)

@@ -17,6 +17,7 @@ export D
 echo "Run directory: $D"
 mkdir -p "$D/build" "$D/tmp" "$D/home/Library/Caches"
 export UV_CACHE_DIR="$D/uv-cache" TMPDIR="$D/tmp" CLANG_MODULE_CACHE_PATH="$D/modules"
+export SWIFT_MODULECACHE_PATH="$D/swift-modules"
 export UV_PYTHON_INSTALL_DIR="$D/python" PYTHONDONTWRITEBYTECODE=1
 if [ -n "${DEEPJIT_COREAI_VENV:-}" ]; then
     export PATH="$DEEPJIT_COREAI_VENV/bin:$PATH"
@@ -24,9 +25,9 @@ if [ -n "${DEEPJIT_COREAI_VENV:-}" ]; then
 else
     uv venv --python 3.12 "$D/venv"
     . "$D/venv/bin/activate"
-    uv pip install coreai-core==1.0.0 numpy==2.5.5 pybind11==3.1.0 pytest==9.2.0
+    uv pip install coreai-core==1.0.0 numpy==2.5.5 pybind11==3.1.0 ml_dtypes==0.6.0 pytest==9.2.0
 fi
-export PYTHONPATH="$PWD:$DEEPJIT_ROOT:$D/build" COREAI_JIT_CACHE_DIR="$D/cache"
+export PYTHONPATH="$PWD:$D/build" COREAI_JIT_CACHE_DIR="$D/cache"
 export XDG_CACHE_HOME="$D/home/Library/Caches"
 export HOME="$D/home" CFFIXED_USER_HOME="$D/home" USE_OS_COREAI=1
 unset USE_LOCAL_COREAI
@@ -48,7 +49,7 @@ import subprocess
 import sys
 from deepjit_apple.benchmarks.power import exclusive
 with exclusive():
-    subprocess.run([os.path.join(os.environ["DEEPJIT_ROOT"], "csrc/coreai/build.sh"),
+    subprocess.run([sys.executable, "-m", "deepjit_apple.coreai.build",
                     os.path.join(os.environ["D"], "build")], check=True)
     subprocess.run([sys.executable, "-m", "deepjit_apple.benchmarks.basic"], check=True)
     # The workload tests take this lock themselves.
@@ -69,9 +70,10 @@ python -m deepjit_apple.benchmarks.report "$out"
 
 for flag in "$@"; do
     if [ "$flag" = "--ablate" ]; then
-        python -m deepjit_apple.benchmarks.probes "$out/probes.json"
+        # Profiling and the backing comparison require the SDK storage API.
+        COREAI_JIT_EXECUTOR=python python -m deepjit_apple.benchmarks.probes "$out/probes.json"
         python -m deepjit_apple.benchmarks.boundaries --out "$out"
-        python -m deepjit_apple.benchmarks.boundaries --out "$out" --backings
+        COREAI_JIT_EXECUTOR=python python -m deepjit_apple.benchmarks.boundaries --out "$out" --backings
         python -m deepjit_apple.benchmarks.audit "$out"
         break
     fi

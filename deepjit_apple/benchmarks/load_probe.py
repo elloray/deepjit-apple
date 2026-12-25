@@ -16,8 +16,7 @@ from .power import exclusive
 
 def worker(path, device, reverse):
     from coreai import runtime as rt
-    from deep_jit.coreai import verify_asset
-    from deepjit_apple.diagnostics import specialization_options
+    from deepjit_apple.coreai import specialization_options, verify_asset
 
     info = verify_asset(path)
     options = specialization_options(device)

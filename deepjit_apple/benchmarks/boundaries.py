@@ -10,7 +10,8 @@ import subprocess
 import sys
 import time
 
-from deep_jit.coreai import Runtime
+from deepjit_apple.coreai import Runtime
+from deepjit_apple.layout import Layout
 from deepjit_apple.reuse import RequestScope
 from .benchmark import environment, write
 from .measure import window
@@ -23,7 +24,7 @@ async def worker(case, seed):
     from .graphs import graph as layer
     from .reference import error, forward, inputs
     j = Runtime(device="ane")
-    meta = {}
+    meta = dict(executor=j.executor)
     if case in ("mutable", "frozen"):
         g = layer(33, "original")
         if case == "frozen":
@@ -75,7 +76,7 @@ async def worker(case, seed):
             t = time.perf_counter()
             bound = j.bind(k, {"x": x}, mode=mode)["x"]
             meta.update(method=bound.method, packed=bound.packed,
-                        sample_bind_ms=(time.perf_counter()-t)*1000, strides=bound.value.strides)
+                        sample_bind_ms=(time.perf_counter()-t)*1000, strides=Layout.inspect(bound.value).strides)
 
             async def call():
                 value = bound.value if case == "resident" else j.bind(k, {"x": x}, mode=mode)["x"].value
@@ -143,6 +144,9 @@ if __name__ == "__main__":
     if args.worker:
         print(json.dumps(asyncio.run(worker(args.worker, args.seed))))
     elif args.out and args.backings:
+        from deepjit_apple.coreai import executor
+        if executor() != "python":
+            p.error("--backings needs COREAI_JIT_EXECUTOR=python for IOSurface and Metal storage")
         run(args.out, ["strided", "io_surface", "metal", "constrained", "constrained_io"], "backings")
     elif args.out:
         run(args.out, ["continuous", "strided", "resident", "descriptor", "recompute", "reuse",

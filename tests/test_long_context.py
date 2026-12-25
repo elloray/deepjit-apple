@@ -5,7 +5,7 @@ from deepjit_apple.benchmarks.benchmark import candidates
 
 
 def test_long_pool_and_expansion():
-    pytest.importorskip("deep_jit.coreai")
+    pytest.importorskip("deepjit_apple.coreai")
     pytest.importorskip("coreai")
     from deepjit_apple.benchmarks.graphs import CHUNKED, options
     pool = candidates("encoder", True, True)
@@ -25,7 +25,7 @@ def test_long_pool_and_expansion():
 @pytest.mark.parametrize("long_context", [False, True])
 def test_offline_benchmark_report_and_veto(tmp_path, monkeypatch, long_context):
     """Run the CLI controller with synthetic rows and no model, device or monitor."""
-    pytest.importorskip("deep_jit.coreai")
+    pytest.importorskip("deepjit_apple.coreai")
     pytest.importorskip("coreai")
     import asyncio
     import json
@@ -35,7 +35,7 @@ def test_offline_benchmark_report_and_veto(tmp_path, monkeypatch, long_context):
     from types import SimpleNamespace
 
     monkeypatch.setattr(benchmark, "environment", lambda: dict(hardware="test", memory=0,
-                        toolchain={}, supply="test", macmon=None))
+                        toolchain={}, executor="native", supply="test", macmon=None))
     monkeypatch.setattr(graphs, "graph", lambda *_: SimpleNamespace(snapshot=lambda: ("test", {})))
     monkeypatch.setattr(benchmark, "exclusive", nullcontext)
     monkeypatch.setattr(benchmark, "monitor", lambda path: nullcontext(path.touch()))

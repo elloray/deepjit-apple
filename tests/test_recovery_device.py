@@ -15,8 +15,54 @@ pytestmark = pytest.mark.skipif(os.getenv("DEEPJIT_COREAI_TEST_DEVICE") != "1",
 @pytest.fixture(autouse=True)
 def cache(tmp_path, monkeypatch):
     with exclusive():
+        # Default to the SDK for tests that replace its load_function method.
+        monkeypatch.setenv("COREAI_JIT_EXECUTOR", "python")
         monkeypatch.setenv("COREAI_JIT_CACHE_DIR", str(tmp_path / "assets"))
         yield
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_native_lookup_retry_preserves_executor(tmp_path, monkeypatch, explicit):
+    import _deepjit_apple_coreai as native
+    from deepjit_apple import coreai, recovery
+    from deepjit_apple.benchmarks.basic import graph
+    from deepjit_apple.runtime import Runtime
+
+    marker = "Foundation._GenericObjCError 0"
+    assert not recovery.lookup_failure(RuntimeError(f"no usable entries: {marker}"))
+    assert not recovery.lookup_failure(native.FunctionLoadError("other error"))
+    monkeypatch.setenv("COREAI_JIT_EXECUTOR", "native")
+    monkeypatch.setattr(recovery, "_prime", lambda *_: pytest.fail("healthy model must not be primed"))
+    stage = "load" if explicit else "compile"
+    original = getattr(coreai.Runtime, stage)
+    calls = []
+
+    async def once(jit, *args, **kwargs):
+        calls.append(jit.executor)
+        if len(calls) == 1:
+            raise native.FunctionLoadError(marker)
+        return await original(jit, *args, **kwargs)
+
+    async def run():
+        jit = Runtime(device="ane", recovery_dir=tmp_path)
+        g = graph()
+        path, _ = await jit.compile_without_load(g)
+        g.builder = None
+        # A change in the ambient executor must not redirect verification or reload.
+        monkeypatch.setenv("COREAI_JIT_EXECUTOR", "invalid")
+        monkeypatch.setattr(coreai.Runtime, stage, once)
+        if explicit:
+            k = await jit.load(path)
+        else:
+            k, source = await jit.compile(g)
+            assert source == "disk"
+        assert calls == ["native", "native"] and k.executor == "native"
+        assert jit.load_recovery(k)["method"] == "reopen"
+        x = np.arange(4, dtype=np.float32)
+        out = await jit.launch(k, {"x": x})
+        np.testing.assert_array_equal(out["y"].numpy(), x + 1)
+
+    asyncio.run(run())
 
 
 def test_diagnostic_never_rebuilds(tmp_path, monkeypatch):
@@ -32,7 +78,7 @@ def test_diagnostic_never_rebuilds(tmp_path, monkeypatch):
 @pytest.mark.parametrize("explicit", [False, True])
 def test_repair_then_launch(tmp_path, monkeypatch, explicit):
     from coreai import runtime as rt
-    from deep_jit.coreai import verify_asset
+    from deepjit_apple.coreai import verify_asset
     from deepjit_apple import ane_cache, recovery
     from deepjit_apple.benchmarks.basic import graph
     from deepjit_apple.runtime import Runtime

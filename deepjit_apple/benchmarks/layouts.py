@@ -6,10 +6,10 @@ from pathlib import Path
 import subprocess
 import sys
 
-from coreai import authoring as ai, runtime as rt
+from coreai import authoring as ai
 import numpy as np
 
-from deep_jit.coreai import Runtime
+from deepjit_apple.coreai import Runtime
 from .graphs import F16, capacity, causal, finish, graph, project, shape, state_compat, tensor
 from .power import exclusive
 from .session import Decoder, Session, validate
@@ -66,7 +66,7 @@ class SplitSession(Session):
     async def _prefill(self, prompt):
         validate(prompt, self.model.n)
         self.position = None
-        self.kv = {k: rt.NDArray(np.zeros(self.model.dims, F16)) for k in ("k", "v")}
+        self.kv = {k: self.model.jit.tensor(np.zeros(self.model.dims, F16)) for k in ("k", "v")}
         y = await self._call("prefill", {"x": prompt})
         self.position = 0
         return y

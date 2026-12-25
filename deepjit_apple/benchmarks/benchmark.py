@@ -26,9 +26,9 @@ def command(*args):
 
 
 def environment():
-    from deep_jit.coreai import compiler_info
+    from deepjit_apple.coreai import compiler_info, executor
     power = command("pmset", "-g", "batt").splitlines()[0]
-    return dict(toolchain=compiler_info(), python=platform.python_version(),
+    return dict(toolchain=compiler_info(), executor=executor(), python=platform.python_version(),
                 hardware=command("sysctl", "-n", "machdep.cpu.brand_string"),
                 memory=command("sysctl", "-n", "hw.memsize"), supply=power,
                 macmon=command("macmon", "--version") if shutil.which("macmon") else None,
@@ -57,9 +57,9 @@ def candidates(task, ablate=False, long_context=False):
 def context(env, task, n, ablate=False, long_context=False, fresh_workers=False, invalidate_ane_cache=False):
     from .graphs import graph
     spec, _ = graph(n, "original" if task == "encoder" else "full").snapshot()
-    key = {k: env[k] for k in ("hardware", "memory", "toolchain", "supply", "macmon")}
+    key = {k: env[k] for k in ("hardware", "memory", "toolchain", "executor", "supply", "macmon")}
     return dict(**key, task=task, length=n, model=hashlib.sha256(spec.encode()).hexdigest(),
-                suite=3, invalidate_ane_cache=invalidate_ane_cache, ablate=ablate,
+                suite=4, invalidate_ane_cache=invalidate_ane_cache, ablate=ablate,
                 long_context=long_context, fresh_workers=fresh_workers, revisions=revisions())
 
 
@@ -70,7 +70,8 @@ def revisions():
     paths += [package / name for name in ("runtime.py", "recovery.py", "ane_cache.py", "ane_cache.swift")]
     paths += [Path(__file__).with_name(k + ".py") for k in
               ("benchmark", "graphs", "session", "validate", "measure", "reference", "state_compat")]
-    return {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in paths}
+    paths += sorted((package / "coreai").glob("*.py"))
+    return {str(p.relative_to(package)): hashlib.sha256(p.read_bytes()).hexdigest() for p in paths}
 
 
 def routes(out, ctx, pool):

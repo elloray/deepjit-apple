@@ -85,7 +85,7 @@ def asset(monkeypatch, tmp_path):
         assert path == root.resolve()
         return {"entries": {"prefill": {}, "decode": {}}}
 
-    monkeypatch.setitem(sys.modules, "deep_jit.coreai", SimpleNamespace(verify_asset=verify))
+    monkeypatch.setitem(sys.modules, "deepjit_apple.coreai", SimpleNamespace(verify_asset=verify))
     return root
 
 
@@ -110,7 +110,7 @@ def test_failed_checks_never_invalidate(asset, monkeypatch, stage):
     if stage == "manifest":
         def corrupt(path):
             raise ValueError("damaged manifest")
-        monkeypatch.setattr(sys.modules["deep_jit.coreai"], "verify_asset", corrupt)
+        monkeypatch.setattr(sys.modules["deepjit_apple.coreai"], "verify_asset", corrupt)
         monkeypatch.setattr(recovery, "_open", lambda *_: pytest.fail("unverified asset"))
     else:
         monkeypatch.setattr(recovery, "_open", opened)

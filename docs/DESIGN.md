@@ -8,6 +8,23 @@ the shared Runtime and the native trace. This project depends on the public
 Core AI API. References to the original bridge and smoke test
 below point to a pinned fork revision for historical context.
 
+## Native backend and optional Python package
+
+The [Python binding](../deepjit_apple/coreai/README.md) adapts a graph
+author to DeepJIT's C++ builder callback. The native backend seals the
+graph on a cache miss. The Swift bridge validates and specializes it at
+load time. A standalone C++ consumer can open the same export without
+the binding. The [client tests](../tests/test_coreai_proj/test_clients.py)
+check the linked and loaded libraries, start consumers with an empty PATH
+and verify the results in fresh processes.
+
+Both executors use canonical scalar names. They can share a graph when
+their producer toolchains match. The [compatibility tests](../tests/test_coreai_proj/test_compatibility.py)
+also exercise the bundled runtime's distinct identity. With the system
+runtime of coreai-core 1.0.0 the adapter requests explicit default
+specialization. Omitting options failed to open small FP16 functions on
+our test machine. SDK behavior on other configurations may differ.
+
 ## Sources checked on 2026-12-24
 
 The links below describe the design inputs. [Local observations](RESULTS.zh.md) are measured separately. Reference heads were inspected independently of the installed wheel.
@@ -30,7 +47,7 @@ During bring-up on this host the first version ignored the state argument during
 
 ## Review checklist
 
-* `tests/test_coreai.py in DeepJIT` exercises both compile paths, explicit load, memory identity, concurrent thread/process first use, dry-run draining, environment overrides, signatures, different weights, corruption, failed builds and disk reuse with no callable.
+* [Integration tests](../tests/test_coreai.py) exercise both compile paths, explicit load, memory identity, concurrent thread/process first use, dry-run draining, environment overrides, signatures, different weights, corruption, failed builds and disk reuse with no callable.
 * `tests/test_routing.py` covers paired EDP, incomplete measurements, rejection, reload, stale plans, noisy ranges, request confirmation and missing power.
 * `tests/test_workloads.py` exercises isolated workers on the device. `tests/check_report.py` optionally exercises generated pages with Playwright and an offline Chromium instance.
 * A plan may lose on a different input or under different background load. Evaluation does not overwrite calibration. Treat missing data or failed candidates as unqualified. The controller prioritizes preserving raw evidence over hiding regressions.
@@ -39,7 +56,7 @@ During bring-up on this host the first version ignored the state argument during
 
 [The Apple runtime](../deepjit_apple/runtime.py) owns both opt-in policies.
 It uses the public compile, load, graph snapshot and verification APIs of
-[the slim backend](https://github.com/elloray/DeepJIT/tree/a62bae22b56b32875294e9293f4537ab44f9d8de).
+[this package's binding](../deepjit_apple/coreai/__init__.py).
 DeepJIT owns the C++ memory cache and launches. This package never replaces an
 SDK method or edits a DeepJIT module. See the [usage guide](README.md#ane-specialization-recovery).
 
@@ -49,11 +66,10 @@ Python coreai-core 1.0.0 lacks per-entry eviction. Our [Swift helper](../deepjit
 loads into the Python process to share its app identity. It takes the source
 URL and neural engine preference and never opens a private system cache path.
 
-1. For an explicit ANE preference, match the Foundation error at the Python
-   SDK's function lookup or a completely unavailable static family. For a
-   single function, this checks the public load_function method's Python code
-   object against the exception traceback. If a future binding loses that
-   evidence the direct error propagates. No launch or state mutation is retried.
+1. For an explicit ANE preference, require both a typed `FunctionLoadError`
+   and the known Foundation marker. Both executors distinguish lookup from
+   model opening and descriptor validation. A static family qualifies only
+   when all its lookups fail. No launch or state mutation is retried.
 2. A failed compile has no public path, so resolve the original frozen graph
    with compile_without_load and a builder that refuses to regenerate it.
    An explicit load already identifies its directory.

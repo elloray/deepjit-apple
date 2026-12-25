@@ -2,24 +2,13 @@
 from collections import Counter
 from pathlib import Path
 
-
-def specialization_options(device):
-    """Match the requested preference for independent SDK diagnostics."""
-    from coreai import runtime as rt
-    if device in ("auto", "default"):
-        return None
-    if device == "cpu":
-        return rt.SpecializationOptions.cpu_only()
-    if device not in ("ane", "gpu"):
-        raise ValueError(f"unknown preference {device}")
-    kind = rt.ComputeUnitKind.neural_engine if device == "ane" else rt.ComputeUnitKind.gpu
-    return rt.SpecializationOptions.from_preferred_compute_unit_kind(kind())
+from .coreai import specialization_options
 
 
 async def inspect_entry(kernel, inputs, entry="main"):
     """Profile one stateless invocation, with no inference about undocumented event fields."""
     from coreai import authoring as ai, runtime as rt
-    from deep_jit.coreai import verify_asset
+    from deepjit_apple.coreai import verify_asset
     from .layout import Layout
     import numpy as np
     # Open a separate SDK handle in this diagnostic worker. Never change the

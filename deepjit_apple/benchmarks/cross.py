@@ -4,7 +4,7 @@ import hashlib
 
 import numpy as np
 
-from deep_jit.coreai import Graph, Runtime
+from deepjit_apple.coreai import Graph, Runtime
 from deepjit_apple import attention, reuse
 from . import graphs
 from .reference import error

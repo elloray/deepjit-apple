@@ -7,7 +7,7 @@ import pytest
 
 
 def test_request_cannot_be_interleaved_with_another_prompt():
-    pytest.importorskip("deep_jit.coreai")
+    pytest.importorskip("deepjit_apple.coreai")
     pytest.importorskip("coreai")
     from deepjit_apple.benchmarks.session import Decoder, shape
 
@@ -32,7 +32,7 @@ def test_request_cannot_be_interleaved_with_another_prompt():
 
 
 def test_worker_checks_each_load_even_if_a_previous_error_was_supplied(monkeypatch):
-    pytest.importorskip("deep_jit.coreai")
+    pytest.importorskip("deepjit_apple.coreai")
     pytest.importorskip("coreai")
     from deepjit_apple.benchmarks import measure
 

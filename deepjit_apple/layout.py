@@ -7,7 +7,7 @@ import math
 class Layout:
     shape: tuple
     dtype: str
-    strides: tuple  # elements, just like Core AI
+    strides: tuple | None  # elements when exposed by the executor
     element_bytes: int
 
     @classmethod
@@ -22,7 +22,9 @@ class Layout:
         dtype = np.dtype(x.dtype)
         if str(dtype) in {"int2", "uint2", "int4", "uint4", "float4_e2m1fn"}:
             raise ValueError("sub-byte packing needs a separate cost model")
-        return cls(tuple(x.shape), str(dtype), tuple(x.strides), dtype.itemsize)
+        # Native storage is opaque. A host export could repack the array.
+        strides = getattr(x, "strides", None)
+        return cls(tuple(x.shape), str(dtype), None if strides is None else tuple(strides), dtype.itemsize)
 
     def estimate_bytes(self, alignment=64, axis=-1):
         """Heuristic cost of a candidate with axis contiguous. Never a physical counter."""

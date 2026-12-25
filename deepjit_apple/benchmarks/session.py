@@ -1,7 +1,6 @@
 """One session owns one model preference and one prompt's mutable buffers."""
 import asyncio
 
-from coreai import runtime as rt
 import numpy as np
 
 from .graphs import capacity, shape, FIXED, EXPLICIT, split_dims
@@ -12,20 +11,20 @@ def validate(x, length):
         raise ValueError(f"expected FP16 {shape(length)}")
 
 
-def controls(n, kind):
+def controls(n, kind, tensor):
     cap = capacity(n)
     out = []
     for pos in range(n, n + 16):
         mask = np.zeros((1, cap if kind in FIXED else cap + 1, 1), np.float16)
         mask[:, pos + int(kind in FIXED):cap] = -1e4
-        args = dict(mask=rt.NDArray(mask))
+        args = dict(mask=tensor(mask))
         if kind == "slice":
-            args.update(start=rt.NDArray(np.int32([0, 0, 0, pos])),
-                        end=rt.NDArray(np.int32([1, 1536, 1, pos+1])))
+            args.update(start=tensor(np.int32([0, 0, 0, pos])),
+                        end=tensor(np.int32([1, 1536, 1, pos+1])))
         else:
             slot = np.zeros((1, 1, 1, cap), np.float16)
             slot[..., pos] = 1
-            args["slot"] = rt.NDArray(slot)
+            args["slot"] = tensor(slot)
         out.append(args)
     return out
 
@@ -36,7 +35,7 @@ class Decoder:
             raise ValueError("dynamic native slice_update only tested with GPU preference")
         self.jit, self.kernel, self.n, self.kind = jit, kernel, n, kind
         self.host_steps = host_steps
-        self.controls = controls(n, kind) if kind != "full" else None
+        self.controls = controls(n, kind, jit.tensor) if kind != "full" else None
 
     def session(self):
         return Session(self)
@@ -66,10 +65,10 @@ class Session:
             self.history = np.zeros(shape(m.n+16), np.float16)
             self.history[..., :m.n] = prompt
         elif m.kind in ("split_channels", "split_heads"):
-            self.kv = {k: rt.NDArray(np.zeros(split_dims(m.n, m.kind), np.float16))
+            self.kv = {k: m.jit.tensor(np.zeros(split_dims(m.n, m.kind), np.float16))
                        for k in ("k", "v")}
         else:
-            self.kv = rt.NDArray(np.zeros((1, 1536, 1, capacity(m.n)), np.float16))
+            self.kv = m.jit.tensor(np.zeros((1, 1536, 1, capacity(m.n)), np.float16))
         result = await self._call("prefill", {"x": prompt})
         self.position = 0
         return result

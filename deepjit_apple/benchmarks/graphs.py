@@ -6,7 +6,7 @@ from typing import Annotated
 from coreai import authoring as ai
 import numpy as np
 
-from deep_jit.coreai import Graph
+from deepjit_apple.coreai import Graph
 from deepjit_apple import attention, reuse
 from . import reference, state_compat
 

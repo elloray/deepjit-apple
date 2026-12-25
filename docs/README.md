@@ -11,22 +11,29 @@ be absolute. Use a dedicated shell so other projects keep their environment.
 mkdir -p "$D/build" "$D/tmp" "$D/home/Library/Caches"
 uv venv --python 3.12 "$D/venv"
 . "$D/venv/bin/activate"
-uv pip install coreai-core==1.0.0 numpy==2.5.5 pybind11==3.1.0 pytest==9.2.0
+uv pip install coreai-core==1.0.0 numpy==2.5.5 pybind11==3.1.0 ml_dtypes==0.6.0 pytest==9.2.0
 export TMPDIR="$D/tmp" CLANG_MODULE_CACHE_PATH="$D/modules"
-export PYTHONPATH="$PWD:$DEEPJIT_ROOT:$D/build"
+export PYTHONPATH="$PWD:$D/build"
 export HOME="$D/home" CFFIXED_USER_HOME="$D/home" XDG_CACHE_HOME="$D/home/Library/Caches"
 export COREAI_JIT_CACHE_DIR="$D/cache" USE_OS_COREAI=1 VECLIB_MAXIMUM_THREADS=1
 unset USE_LOCAL_COREAI
-"$DEEPJIT_ROOT/csrc/coreai/build.sh" "$D/build"
+python -m deepjit_apple.coreai.build "$D/build"
 python -m deepjit_apple.benchmarks.basic
 python -m pytest -q
 DEEPJIT_COREAI_TEST_DEVICE=1 python -m pytest -q tests/test_workloads.py tests/test_recovery_device.py
 ```
 
+The [Python API](../deepjit_apple/coreai/README.md) defaults to native
+loading and inference. Set `COREAI_JIT_EXECUTOR=python` before construction
+to use the SDK adapter. The executor participates in the calibration key.
+Keep results from different executors in different output directories.
+The optional `--ablate` runner uses the Python SDK for profiling and the
+entire storage backing comparison, including its baseline.
+
 ## ANE specialization recovery
 
 The [Apple runtime](../deepjit_apple/runtime.py) subclasses the public
-`deep_jit.coreai.Runtime`. Use the same DeepJIT build above for every
+`deepjit_apple.coreai.Runtime`. Use the same DeepJIT build above for every
 mode. There is no backend patch, Swift linker option or extra DeepJIT
 dependency. Recovery is off by default. Only an explicit `device="ane"`
 is eligible. The benchmark runner builds and selects the helper automatically
@@ -63,7 +70,7 @@ asyncio.run(run())
 
 Alternatively, pass `recovery_dir=path` instead of `invalidate_ane_cache=True`
 to use an isolated child with a temporary home. The directory must exist
-and be writable. This mode needs no Swift build. Both options work with
+and be writable. This mode skips the Swift invalidation helper. Both options work with
 `Router.compile`. Launches, state allocation and input binding stay on the
 original DeepJIT kernel. Use `jit.load_recovery(kernel)` for diagnostics.
 It returns `None` for an ordinary load, or a copy of the original recovery
@@ -78,8 +85,8 @@ for per-variant errors. See [failure handling](DESIGN.md#specialization-recovery
 
 ## Optional graph and request APIs
 
-* A DeepJIT `Graph` supplies a stable ID, dependency digests, tensor specs, entry schema and immutable weight snapshot. The [weighted graph](../deepjit_apple/benchmarks/basic.py) shows compile, explicit load and launch. [Transformer graphs](../deepjit_apple/benchmarks/graphs.py) declare their own state, shapes and variants.
-* The backend owns `Runtime.bind` and hardware constraints. [Layout](../deepjit_apple/layout.py) inspects strides and estimates aligned storage. These estimates do not measure physical traffic.
+* A `deepjit_apple.coreai.Graph` supplies a stable ID, dependency digests, tensor specs and an entry schema. Freeze it for an immutable weight snapshot. The [weighted graph](../deepjit_apple/benchmarks/basic.py) shows compile, explicit load and launch. [Transformer graphs](../deepjit_apple/benchmarks/graphs.py) declare their own state, shapes and variants.
+* The binding owns `Runtime.bind` and hardware constraints. [Layout](../deepjit_apple/layout.py) inspects exposed strides and estimates aligned storage. Opaque native storage reports unknown strides. These estimates do not measure physical traffic.
 * [AttentionPlan](../deepjit_apple/attention.py) receives projected Q, K, V in channel-first layout and an optional additive mask shaped `[batch, keys, queries]`. It partitions queries only. Each query must see at least one key.
 * [RequestScope](../deepjit_apple/reuse.py) memoizes deterministic functions. Bind each dependency and rebind after changes. Keep results immutable and avoid hidden dependencies or recursive scope calls. [Cross-attention](../deepjit_apple/benchmarks/cross.py) reuses the SDK projection outputs directly.
 * [Diagnostics](../deepjit_apple/diagnostics.py) open a separate verified model handle for optional SDK function tracing. Tracing runs outside timed invocations. Normal inference uses the public DeepJIT runtime.
