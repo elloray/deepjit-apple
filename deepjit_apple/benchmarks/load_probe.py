@@ -17,14 +17,10 @@ from .power import exclusive
 def worker(path, device, reverse):
     from coreai import runtime as rt
     from deep_jit.coreai import verify_asset
+    from deepjit_apple.diagnostics import specialization_options
 
     info = verify_asset(path)
-    options = None
-    if device in ("gpu", "ane"):
-        kind = rt.ComputeUnitKind.neural_engine if device == "ane" else rt.ComputeUnitKind.gpu
-        options = rt.SpecializationOptions.from_preferred_compute_unit_kind(kind())
-    elif device == "cpu":
-        options = rt.SpecializationOptions.cpu_only()
+    options = specialization_options(device)
     result = dict(entries=[], pid=os.getpid(), device=device)
     with (path / ".committed").open("rb") as marker:
         fcntl.flock(marker, fcntl.LOCK_EX)

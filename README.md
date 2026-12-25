@@ -38,7 +38,10 @@ a weighted graph through the C++ runtime, runs portable tests, then exercises
 a private environment by default. To reuse an environment with coreai-core
 1.0.0, NumPy, pybind11 and pytest, set `DEEPJIT_COREAI_VENV` to its root.
 Use `--invalidate-ane-cache` for the optional Swift build and explicit targeted
-recovery. Plain runs use the Clang-only backend. Run one suite at a time.
+recovery. Plain checks require both a cold load and an unaided reload. A failed
+lookup fails that test. With `./run.sh --check-only --invalidate-ane-cache`,
+an ANE test may recover a matching SDK failure once. Each recovery emits a
+warning. Other failures remain visible. Run one suite at a time.
 The scripts share `/tmp/ane-optimization-benchmark.lock`.
 
 [Reproduction guide](docs/README.md) covers calibration, independent evaluation,

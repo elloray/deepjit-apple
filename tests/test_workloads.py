@@ -3,6 +3,7 @@ import json
 import os
 import subprocess
 import sys
+import warnings
 
 import pytest
 
@@ -27,15 +28,21 @@ def device_lock():
 ])
 def test_transformer(tmp_path, kind, device):
     # Isolate unrelated variants in both caches. Reopen the same asset and
-    # specialization in a second process without a retry or device fallback.
+    # specialization in a second process. Ordinary checks must never recover.
     env = home_env(tmp_path / "home")
     env["COREAI_JIT_CACHE_DIR"] = str(tmp_path / "jit")
+    targeted = device == "ane" and os.getenv("DEEPJIT_COREAI_TEST_INVALIDATE") == "1"
+    command = [sys.executable, "-m", "deepjit_apple.benchmarks.validate", "32", kind, device, "907"]
+    if targeted:
+        command.append("--invalidate-ane-cache")
     for origin in ("build", "disk"):
-        p = subprocess.run([sys.executable, "-m", "deepjit_apple.benchmarks.validate", "32", kind, device, "907"],
-                           capture_output=True, timeout=150, text=True, env=env)
+        p = subprocess.run(command, capture_output=True, timeout=150, text=True, env=env)
         assert p.returncode == 0, (origin, p.returncode, p.stderr)
         result = json.loads(p.stdout)
-        assert result["cache"] == origin and not result["recovered"]
+        assert result["cache"] == origin and result["device"] == device
+        if result["recovered"]:
+            assert targeted, "unexpected recovery in a strict device test"
+            warnings.warn(f"{kind} ({origin}) required targeted ANE recovery", RuntimeWarning)
         assert result["max_error"] < .005
         if kind in {"full", "explicit", "slice", "gated", "fixed", "split_channels", "split_heads"}:
             assert len(result["errors"]) == 21

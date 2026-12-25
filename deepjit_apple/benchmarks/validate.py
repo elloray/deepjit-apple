@@ -1,7 +1,7 @@
 """Run each variant in a separate worker, never probe ANE slice_update."""
+import argparse
 import asyncio
 import json
-import sys
 import time
 
 import numpy as np
@@ -15,7 +15,8 @@ from .session import Decoder
 async def prepare(n, kind, device, timing=None, *, long_context=False, invalidate_ane_cache=False):
     if kind == "slice" and device != "gpu":
         raise ValueError("unsafe preference for slice_update")
-    jit = Runtime(device=device, invalidate_ane_cache=invalidate_ane_cache)
+    policy = {"invalidate_ane_cache": True} if invalidate_ane_cache else {}
+    jit = Runtime(device=device, **policy)
     if timing is None:
         kernel, origin = await jit.compile(graph(n, kind), options=options(kind, long_context))
     else:
@@ -45,11 +46,12 @@ async def prepare(n, kind, device, timing=None, *, long_context=False, invalidat
             mid = time.perf_counter()
             await session.decode(tokens[0])
             timing.update(first_prefill_ms=(mid-t)*1000, first_decode_ms=(time.perf_counter()-mid)*1000)
+    recovered = getattr(kernel, "recovered", False)
     if kind in ENCODERS:
         async def run(x):
             return (await jit.launch(kernel, {"x": x}, entry=entry_name(n, kind)))["y"]
-        return run, origin, kernel.recovered
-    return Decoder(jit, kernel, n, kind, host_steps=timing is not None), origin, kernel.recovered
+        return run, origin, recovered
+    return Decoder(jit, kernel, n, kind, host_steps=timing is not None), origin, recovered
 
 
 def vectors(n, seed):
@@ -99,12 +101,18 @@ async def check(model, n, seed):
     return errors
 
 
-async def main(n, kind, device, seed):
-    model, origin, recovered = await prepare(int(n), kind, device)
-    errors = await check(model, int(n), int(seed))
-    print(json.dumps(dict(device=device, variant=kind, length=int(n), cache=origin,
-                          recovered=recovered, seed=int(seed), errors=errors, max_error=max(errors))))
+async def main(n, kind, device, seed, *, invalidate_ane_cache=False):
+    model, origin, recovered = await prepare(n, kind, device, invalidate_ane_cache=invalidate_ane_cache)
+    errors = await check(model, n, seed)
+    print(json.dumps(dict(device=device, variant=kind, length=n, cache=origin,
+                          recovered=recovered, seed=seed, errors=errors, max_error=max(errors))))
 
 
 if __name__ == "__main__":
-    asyncio.run(main(*sys.argv[1:]))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("n", type=int)
+    parser.add_argument("kind")
+    parser.add_argument("device", choices=("auto", "default", "cpu", "gpu", "ane"))
+    parser.add_argument("seed", type=int)
+    parser.add_argument("--invalidate-ane-cache", action="store_true")
+    asyncio.run(main(**vars(parser.parse_args())))

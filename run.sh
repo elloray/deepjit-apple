@@ -30,14 +30,24 @@ export PYTHONPATH="$PWD:$DEEPJIT_ROOT:$D/build" COREAI_JIT_CACHE_DIR="$D/cache"
 export XDG_CACHE_HOME="$D/home/Library/Caches"
 export HOME="$D/home" CFFIXED_USER_HOME="$D/home" USE_OS_COREAI=1
 unset USE_LOCAL_COREAI
-python - "$@" <<'CHECKS'
+check_only=0
+invalidate=0
+for flag in "$@"; do
+    case "$flag" in
+        --check-only) check_only=1 ;;
+        --invalidate-ane-cache) invalidate=1 ;;
+    esac
+done
+python - "$invalidate" <<'CHECKS'
 import os
 import subprocess
 import sys
 from deepjit_apple.benchmarks.power import exclusive
 with exclusive():
     cmd = [os.path.join(os.environ["DEEPJIT_ROOT"], "csrc/coreai/build.sh")]
-    if "--invalidate-ane-cache" in sys.argv[1:]:
+    if sys.argv[1] == "1":
+        if not os.path.isfile(os.path.join(os.environ["DEEPJIT_ROOT"], "csrc/coreai/coreai_cache.swift")):
+            sys.exit("The selected DeepJIT checkout lacks optional ANE cache support")
         cmd.append("--with-ane-cache")
     subprocess.run([*cmd, os.path.join(os.environ["D"], "build")], check=True)
     subprocess.run([sys.executable, "-m", "deepjit_apple.benchmarks.basic"], check=True)
@@ -46,12 +56,11 @@ with exclusive():
                     "--ignore=tests/test_workloads.py", "tests"],
                    check=True)
 CHECKS
-DEEPJIT_COREAI_TEST_DEVICE=1 python -m pytest -q -p no:cacheprovider tests/test_workloads.py
-for flag in "$@"; do
-    if [ "$flag" = "--check-only" ]; then
-        exit 0
-    fi
-done
+DEEPJIT_COREAI_TEST_INVALIDATE="$invalidate" DEEPJIT_COREAI_TEST_DEVICE=1 \
+    python -m pytest -q -p no:cacheprovider tests/test_workloads.py
+if [ "$check_only" = 1 ]; then
+    exit 0
+fi
 out="$D/build/results"
 python -m deepjit_apple.benchmarks.lifecycle "$out"
 python -m deepjit_apple.benchmarks.layouts "$out" 32

@@ -3,15 +3,32 @@ from collections import Counter
 from pathlib import Path
 
 
+def specialization_options(device):
+    """Match the requested preference for independent SDK diagnostics."""
+    from coreai import runtime as rt
+    if device in ("auto", "default"):
+        return None
+    if device == "cpu":
+        return rt.SpecializationOptions.cpu_only()
+    if device not in ("ane", "gpu"):
+        raise ValueError(f"unknown preference {device}")
+    kind = rt.ComputeUnitKind.neural_engine if device == "ane" else rt.ComputeUnitKind.gpu
+    return rt.SpecializationOptions.from_preferred_compute_unit_kind(kind())
+
+
 async def inspect_entry(kernel, inputs, entry="main"):
     """Profile one stateless invocation, with no inference about undocumented event fields."""
     from coreai import authoring as ai, runtime as rt
+    from deep_jit.coreai import verify_asset
     from .layout import Layout
     import numpy as np
-    fn = kernel._executable.function(entry)
-    if fn.desc.state_names:
+    # Open a separate SDK handle in this diagnostic worker. Never change the
+    # runtime's cached functions or depend on its private executable object.
+    graph = verify_asset(kernel.path)
+    if graph["entries"][entry]:
         raise ValueError("use a stateless entry for standalone profiling")
-    asset = ai.AIModelAsset.load(Path(kernel.path) / "model.aimodel")
+    path = Path(kernel.path) / "model.aimodel"
+    asset = ai.AIModelAsset.load(path)
     summary = asset.summary(include_statistics=True)
     data = dict(preference=kernel.device, actual_placement=None,
                 operations=summary.operation_distribution if summary else None,
@@ -38,7 +55,10 @@ async def inspect_entry(kernel, inputs, entry="main"):
 
     profiler = rt.Profiler(on_log_event=record, on_log_event_begin=begin,
                            on_log_event_end=lambda event, _: record(event))
-    traced = kernel._executable.model.load_function(entry, profiler=profiler)
+    model = await rt.AIModel.load(path, specialization_options(kernel.device))
+    traced = model.load_function(entry, profiler=profiler)
+    if traced.desc.state_names:
+        raise ValueError("use a stateless entry for standalone profiling")
     bound = {k: rt.NDArray(np.ascontiguousarray(v)) if isinstance(v, np.ndarray) else v
              for k, v in inputs.items()}
     result = await traced(bound)
