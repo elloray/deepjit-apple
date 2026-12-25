@@ -65,7 +65,9 @@ def context(env, task, n, ablate=False, long_context=False, fresh_workers=False,
 
 def revisions():
     from deepjit_apple import attention, layout, reuse
+    package = Path(attention.__file__).parent
     paths = [Path(m.__file__) for m in (attention, layout, reuse)]
+    paths += [package / name for name in ("runtime.py", "recovery.py", "ane_cache.py", "ane_cache.swift")]
     paths += [Path(__file__).with_name(k + ".py") for k in
               ("benchmark", "graphs", "session", "validate", "measure", "reference", "state_compat")]
     return {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in paths}

@@ -56,7 +56,7 @@ async def run(args):
         y = await session.request(prompt, tokens[:steps])
         ref = forward(np.concatenate([prompt, *tokens[:steps]], axis=3), causal=True)[..., -1:]
     print(json.dumps(dict(**vars(choice), phase=phase, cache=origin,
-                          recovered=getattr(kernel, "recovered", False), relative_l2=error(y, ref))))
+                          recovered=jit.load_recovery(kernel) is not None, relative_l2=error(y, ref))))
 
 
 if __name__ == "__main__":

@@ -5,7 +5,7 @@ The original experiments used the DeepJIT fork, starting from upstream
 at the Linux DWFL include. The separate backend now uses a small Darwin
 guard in `include/deep_jit/utils/exception.hpp`. Its integration tests cover
 the shared Runtime and the native trace. This project depends on the public
-Core AI API. References to the original bridge, smoke test and Swift source
+Core AI API. References to the original bridge and smoke test
 below point to a pinned fork revision for historical context.
 
 ## Sources checked on 2026-12-24
@@ -37,9 +37,42 @@ During bring-up on this host the first version ignored the state argument during
 
 ## Specialization recovery and energy routing
 
-Both recovery methods require explicit opt-in. The targeted path uses `invalidate_ane_cache=True`. The isolated path uses `recovery_dir` to prime the verified asset in a subprocess. They share a single retry limit per compile or load, including explicit loads dispatched to worker threads. See [the runtime options](README.md#optional-graph-and-request-apis) for details.
+[The Apple runtime](../deepjit_apple/runtime.py) owns both opt-in policies.
+It uses the public compile, load, graph snapshot and verification APIs of
+[the slim backend](https://github.com/elloray/DeepJIT/tree/a62bae22b56b32875294e9293f4537ab44f9d8de).
+DeepJIT owns the C++ memory cache and launches. This package never replaces an
+SDK method or edits a DeepJIT module. See the [usage guide](README.md#ane-specialization-recovery).
 
-The macOS 27 Swift SDK exposes [AIModelCache](https://developer.apple.com/documentation/coreai/aimodelcache) and [specialization management](https://developer.apple.com/documentation/coreai/managing-model-specialization-and-caching). The installed coreai-core 1.0.0 Python facade does not expose per-entry eviction. The [Swift helper](https://github.com/elloray/DeepJIT/blob/68a046400bc9a9c3252b89dd66598b9cad71263c/apple/csrc/coreai_cache.swift) links into the same Python process so it uses the host's default cache identity. It takes the source URL and reconstructs the preferred neural engine options. It never inspects private cache paths. The Python bridge matches the Foundation error domain during function resolution because this runtime exposes only a localized RuntimeError. It never evicts on initial model open failure, a missing function, a state schema mismatch, a GPU or automatic preference, or a failed launch. A failed repair stops after one attempt.
+The macOS 27 SDK exposes [AIModelCache](https://developer.apple.com/documentation/coreai/aimodelcache)
+and [specialization management](https://developer.apple.com/documentation/coreai/managing-model-specialization-and-caching).
+Python coreai-core 1.0.0 lacks per-entry eviction. Our [Swift helper](../deepjit_apple/ane_cache.swift)
+loads into the Python process to share its app identity. It takes the source
+URL and neural engine preference and never opens a private system cache path.
+
+1. For an explicit ANE preference, match the Foundation error at the Python
+   SDK's function lookup or a completely unavailable static family. For a
+   single function, this checks the public load_function method's Python code
+   object against the exception traceback. If a future binding loses that
+   evidence the direct error propagates. No launch or state mutation is retried.
+2. A failed compile has no public path, so resolve the original frozen graph
+   with compile_without_load and a builder that refuses to regenerate it.
+   An explicit load already identifies its directory.
+3. In a worker, lock the committed marker used by DeepJIT. Verify the manifest,
+   toolchain and asset again. Reopen the model with the same preference and
+   check every declared function. An open failure, a different error or a
+   partially usable family stops the repair. If all functions reopen, skip
+   mutation. Another process may already have fixed the specialization.
+4. Only when every lookup still fails with the matching SDK error, invalidate
+   the one ANE specialization or prime the verified model in a temporary child
+   home with a 60-second timeout. The child never requests the parent's lock.
+   Release the marker before requesting one normal backend retry.
+   Keep the diagnostic on the runtime so native kernels need no wrapper.
+
+[Portable tests](../tests/test_recovery.py) cover concurrency and failure
+isolation. [Device tests](../tests/test_recovery_device.py) inject a stale
+lookup but use actual SDK models, the selected repair, a real backend reload
+and a numerical assertion. A successful ordinary reload alone does not
+demonstrate a repair.
 
 The original decoder energy decision guarded only the first baseline. In a field with several competitive alternatives, compare complete requests by matching round numbers. For each peer, let the gap be its energy minus the energy of the median winner. Two cases qualify for a tie-break.
 
@@ -48,7 +81,7 @@ The original decoder energy decision guarded only the first baseline. In a field
 
 Only accept a peer whose slowest mean latency beats the winner's fastest mean latency and whose maximum round energy is no higher. Prefer the lowest maximum energy among these peers, breaking ties by median energy. Keep the existing baseline protection when it explicitly retained a baseline. This policy does not infer a hardware or length threshold. The evaluation seed never participates in fitting. The current policy is version 3. Report replay distinguishes the paired energy policy in suite 1 from the stable candidate order in suite 2, which both used version 2. Version 1 is also available for offline audit.
 
-After [building with the optional Swift helper](README.md#reproduce-from-the-repository-root), use a fresh output directory to keep the first measurements intact.
+After [building with the optional Swift helper](README.md#ane-specialization-recovery), use a fresh output directory to keep the first measurements intact.
 
 ```sh
 R="$D/build/reload-energy/verified"

@@ -20,18 +20,61 @@ unset USE_LOCAL_COREAI
 "$DEEPJIT_ROOT/csrc/coreai/build.sh" "$D/build"
 python -m deepjit_apple.benchmarks.basic
 python -m pytest -q
-DEEPJIT_COREAI_TEST_DEVICE=1 python -m pytest -q tests/test_workloads.py
+DEEPJIT_COREAI_TEST_DEVICE=1 python -m pytest -q tests/test_workloads.py tests/test_recovery_device.py
 ```
 
-Run the Swift-enabled build below only if using `--invalidate-ane-cache`.
-The targeted path additionally needs an explicit runtime opt-in. The
-subprocess recovery path uses a private directory and works with the
-default extension. See `deep_jit/coreai/README.md` in the backend checkout
-for lifetime, cache and API details.
+## ANE specialization recovery
+
+The [Apple runtime](../deepjit_apple/runtime.py) subclasses the public
+`deep_jit.coreai.Runtime`. Use the same DeepJIT build above for every
+mode. There is no backend patch, Swift linker option or extra DeepJIT
+dependency. Recovery is off by default. Only an explicit `device="ane"`
+is eligible. The benchmark runner builds and selects the helper automatically
+when passed `--invalidate-ane-cache`.
+
+For manual use, build this package's helper once in a trusted, private
+directory. The command prints its absolute library path. The Python process
+loads it only when targeted invalidation is requested.
 
 ```sh
-"$DEEPJIT_ROOT/csrc/coreai/build.sh" --with-ane-cache "$D/build"
+DEEPJIT_APPLE_ANE_LIBRARY="$(python -m deepjit_apple.ane_cache "$D/build")"
+export DEEPJIT_APPLE_ANE_LIBRARY
+python -m deepjit_apple.benchmarks.validate 1024 original ane 907 --invalidate-ane-cache
 ```
+
+```python
+import asyncio
+import numpy as np
+from deepjit_apple.benchmarks.basic import graph
+from deepjit_apple.runtime import Runtime
+
+
+async def run():
+    jit = Runtime(device="ane", invalidate_ane_cache=True)
+    kernel, origin = await jit.compile(graph())
+    print(origin, jit.load_recovery(kernel))
+    x = np.arange(4, dtype=np.float32)
+    result = await jit.launch(kernel, {"x": x})
+    np.testing.assert_array_equal(result["y"].numpy(), x + 1)
+
+
+asyncio.run(run())
+```
+
+Alternatively, pass `recovery_dir=path` instead of `invalidate_ane_cache=True`
+to use an isolated child with a temporary home. The directory must exist
+and be writable. This mode needs no Swift build. Both options work with
+`Router.compile`. Launches, state allocation and input binding stay on the
+original DeepJIT kernel. Use `jit.load_recovery(kernel)` for diagnostics.
+It returns `None` for an ordinary load, or a copy of the original recovery
+record, including on memory hits. A `reopen` means the locked recheck
+succeeded without invalidation. `invalidate` and `prime` identify actual
+repairs. The initial SDK error and elapsed recovery time are recorded.
+To diagnose an already cached 1024-token original encoder, use
+`python -m deepjit_apple.benchmarks.recovery_check "$D/check.json" 1024 original --invalidate-ane-cache`.
+Omit the flag for isolated priming. The diagnostic refuses cache misses and
+the GPU-only `slice` variant before opening an ANE model. Inspect the JSON
+for per-variant errors. See [failure handling](DESIGN.md#specialization-recovery-and-energy-routing).
 
 ## Optional graph and request APIs
 

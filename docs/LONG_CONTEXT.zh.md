@@ -25,9 +25,13 @@
 
 ## 恢复策略
 
-`Runtime(device="ane", recovery_dir=private_directory)` 显式开启，调用者提供存在且可写的私有目录。默认关闭。仅拦截 ANE 偏好下 `load_function` 返回的特定 Foundation 错误，每个顶层 compile 或 load 最多一次。父进程在资产锁内启动受 60 秒超时限制的子进程，用临时 HOME 及 CFFIXED_USER_HOME 校验和打开同一模型、同一设备偏好。子进程不再次申请资产锁，也不做推理。子进程结束后父进程重新打开模型。回收的只有本次创建的临时目录，原有资产和目录不变。
+当前请从 `deepjit_apple.runtime` 导入 `Runtime`。优化库对接未经修改的精简 DeepJIT，独立提供[恢复逻辑](../deepjit_apple/recovery.py)和 [Swift 辅助库](../deepjit_apple/ane_cache.swift)。下文的历史测量保留原始版本与结果。
 
-`jit.load_recovery(kernel)` 返回该内核首次加载时的恢复记录。未发生恢复时返回 None。受限设备、其他错误、资产损坏及失败的推理都不触发该步骤。多入口静态族的单入口隔离策略保留。进程需能用当前 Python 导入相同后端，且能负担一次额外加载。诊断选项不会使 SDK 对物理执行设备作出保证。
+默认关闭恢复。显式选择 `device="ane"` 时，`recovery_dir=private_directory` 会选用临时子进程，需要存在且可写的私有目录。另一种方式是用 `--invalidate-ane-cache` 运行入口，或按[手动配置说明](README.md#ane-specialization-recovery)构建辅助库并传入 `invalidate_ane_cache=True`。两个选项互斥。
+
+函数查找遇到匹配的 Foundation 错误后，工作线程持有已提交资产的锁，重新校验图和全部入口。若入口都可用，仅重开模型。若部分可用，保留其特化。只有所有入口继续报告同一类错误，才定向失效当前资产的 ANE 特化，或在临时 HOME 及 CFFIXED_USER_HOME 中用子进程尝试重开。子进程限时 60 秒，不重新申请该锁，不运行推理。父进程释放锁之后才调用原始后端重试，每次 compile 或 load 最多一次。
+
+`jit.load_recovery(kernel)` 返回该内核的恢复记录副本，普通加载返回 None。模型初次打开失败、资产损坏及失败的推理都不触发该步骤。显式设备偏好不保证实际算子归属。
 
 ## 长序列初次测量
 

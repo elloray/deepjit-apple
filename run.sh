@@ -38,26 +38,26 @@ for flag in "$@"; do
         --invalidate-ane-cache) invalidate=1 ;;
     esac
 done
-python - "$invalidate" <<'CHECKS'
+if [ "$invalidate" = 1 ]; then
+    DEEPJIT_APPLE_ANE_LIBRARY=$(python -m deepjit_apple.ane_cache "$D/build")
+    export DEEPJIT_APPLE_ANE_LIBRARY
+fi
+python - <<'CHECKS'
 import os
 import subprocess
 import sys
 from deepjit_apple.benchmarks.power import exclusive
 with exclusive():
-    cmd = [os.path.join(os.environ["DEEPJIT_ROOT"], "csrc/coreai/build.sh")]
-    if sys.argv[1] == "1":
-        if not os.path.isfile(os.path.join(os.environ["DEEPJIT_ROOT"], "csrc/coreai/coreai_cache.swift")):
-            sys.exit("The selected DeepJIT checkout lacks optional ANE cache support")
-        cmd.append("--with-ane-cache")
-    subprocess.run([*cmd, os.path.join(os.environ["D"], "build")], check=True)
+    subprocess.run([os.path.join(os.environ["DEEPJIT_ROOT"], "csrc/coreai/build.sh"),
+                    os.path.join(os.environ["D"], "build")], check=True)
     subprocess.run([sys.executable, "-m", "deepjit_apple.benchmarks.basic"], check=True)
     # The workload tests take this lock themselves.
     subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
-                    "--ignore=tests/test_workloads.py", "tests"],
+                    "--ignore=tests/test_workloads.py", "--ignore=tests/test_recovery_device.py", "tests"],
                    check=True)
 CHECKS
 DEEPJIT_COREAI_TEST_INVALIDATE="$invalidate" DEEPJIT_COREAI_TEST_DEVICE=1 \
-    python -m pytest -q -p no:cacheprovider tests/test_workloads.py
+    python -m pytest -q -p no:cacheprovider tests/test_workloads.py tests/test_recovery_device.py
 if [ "$check_only" = 1 ]; then
     exit 0
 fi

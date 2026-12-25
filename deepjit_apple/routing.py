@@ -14,7 +14,7 @@ def canonical(obj):
 
 
 def _make_runtime(**options):
-    from deep_jit.coreai import Runtime
+    from .runtime import Runtime
     return Runtime(**options)
 
 

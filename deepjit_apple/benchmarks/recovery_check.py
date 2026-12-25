@@ -12,14 +12,22 @@ from .benchmark import write
 from .power import exclusive
 
 
-async def check_one(kind, length, scratch, via_compile):
-    from deep_jit.coreai import Runtime
-    from .graphs import graph, options, ENCODERS
+def _missing_asset(*_):
+    raise RuntimeError("expected a previously committed experiment asset")
+
+
+async def check_one(kind, length, scratch, via_compile, *, invalidate_ane_cache=False):
+    if kind == "slice":
+        raise ValueError("unsafe ANE preference for slice_update")
+    from deepjit_apple.runtime import Runtime
+    from .graphs import graph, options, entry_name, ENCODERS
     from .session import Decoder
     from .validate import check
 
     base = Runtime(device="ane")
-    g, flags = graph(length, kind).freeze(), options(kind, long_context=True)
+    spec = graph(length, kind)
+    spec.builder = _missing_asset  # A diagnostic must not turn a miss into a fresh build.
+    g, flags = spec.freeze(), options(kind, long_context=True)
     asset, source = await base.compile_without_load(g, options=flags)
     info = dict(kind=kind, source=source, mode="compile" if via_compile else "load")
     if source != "disk":
@@ -30,7 +38,8 @@ async def check_one(kind, length, scratch, via_compile):
         info["before"] = str(err)
     else:
         info["before"] = "ok"
-    j = Runtime(device="ane", recovery_dir=scratch)
+    policy = dict(invalidate_ane_cache=True) if invalidate_ane_cache else dict(recovery_dir=scratch)
+    j = Runtime(device="ane", **policy)
     start = time.monotonic()
     if via_compile:
         k, info["compile_source"] = await j.compile(g, options=flags)
@@ -39,8 +48,11 @@ async def check_one(kind, length, scratch, via_compile):
     info["open_ms"] = 1000*(time.monotonic()-start)
     info["recovery"] = j.load_recovery(k)
     if kind in ENCODERS:
+        entry = entry_name(length, kind)
+        j.require(k, entry)
+
         async def run(x):
-            return (await j.launch(k, {"x": x}))["y"]
+            return (await j.launch(k, {"x": x}, entry=entry))["y"]
         model = run
     else:
         j.require(k, "prefill", "decode")
@@ -62,6 +74,8 @@ def main(args):
                    kind, "--worker"]
             if i % 2:
                 cmd.append("--compile")
+            if args.invalidate_ane_cache:
+                cmd.append("--invalidate-ane-cache")
             try:
                 p = subprocess.run(cmd, capture_output=True, text=True, timeout=145)
                 row = (json.loads(p.stdout.splitlines()[-1]) if p.returncode == 0 else
@@ -80,9 +94,11 @@ if __name__ == "__main__":
     parser.add_argument("variants", nargs="+")
     parser.add_argument("--worker", action="store_true")
     parser.add_argument("--compile", action="store_true")
+    parser.add_argument("--invalidate-ane-cache", action="store_true")
     args = parser.parse_args()
     if args.worker:
-        print(json.dumps(asyncio.run(check_one(args.variants[0], args.length,
-                                               args.out.parent, args.compile))))
+        row = asyncio.run(check_one(args.variants[0], args.length, args.out.parent, args.compile,
+                                    invalidate_ane_cache=args.invalidate_ane_cache))
+        print(json.dumps(row))
     else:
         main(args)

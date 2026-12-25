@@ -6,7 +6,7 @@ import time
 
 import numpy as np
 
-from deep_jit.coreai import Runtime
+from deepjit_apple.runtime import Runtime
 from .graphs import graph, ENCODERS, entry_name, options
 from .reference import inputs, forward, error, projected_cache, cache_error
 from .session import Decoder
@@ -46,7 +46,7 @@ async def prepare(n, kind, device, timing=None, *, long_context=False, invalidat
             mid = time.perf_counter()
             await session.decode(tokens[0])
             timing.update(first_prefill_ms=(mid-t)*1000, first_decode_ms=(time.perf_counter()-mid)*1000)
-    recovered = getattr(kernel, "recovered", False)
+    recovered = jit.load_recovery(kernel) is not None
     if kind in ENCODERS:
         async def run(x):
             return (await jit.launch(kernel, {"x": x}, entry=entry_name(n, kind)))["y"]
